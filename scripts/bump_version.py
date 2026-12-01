@@ -7,10 +7,6 @@
     python scripts/bump_version.py major  # 0.1.0 -> 1.0.0
     python scripts/bump_version.py --version 0.2.0  # 手动指定版本
 """
-# {{CHENGQI:
-# Action: Added; Timestamp: 2025-11-17; Reason: 创建自动化版本管理工具; Principle_Applied: DRY, KISS;
-# }}
-
 import re
 import subprocess
 import sys

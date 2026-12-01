@@ -25,7 +25,6 @@ def sample_parquet_file(tmp_path, sample_data_dict):
     """Create a sample Parquet file for testing."""
     table = pa.table(sample_data_dict)
 
-    # Write to temporary file
     file_path = tmp_path / "sample.parquet"
     pq.write_table(table, file_path)
 

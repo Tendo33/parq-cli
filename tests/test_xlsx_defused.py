@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("defusedxml")
 
-from parq.formats._xlsx import _active_sheet_index  # noqa: E402
+from parq.formats._xlsx import _active_sheet_index
 
 _NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 

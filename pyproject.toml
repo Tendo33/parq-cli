@@ -60,6 +60,18 @@ packages = ["parq"]
 line-length = 100
 target-version = "py310"
 
+[tool.ruff.lint]
+extend-select = [
+    "PGH003",  # blanket `type: ignore`
+    "PGH004",  # blanket `noqa`
+    "TD005",   # TODO without a description
+    "FIX001",  # FIXME
+    "FIX003",  # XXX
+    "FIX004",  # HACK
+    "ERA001",  # commented-out code
+    "RUF100",  # unused `noqa`
+]
+
 [tool.pytest.ini_options]
 markers = [
     "performance: performance comparison tests for parquet datasets",
