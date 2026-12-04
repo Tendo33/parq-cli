@@ -4,6 +4,7 @@ all format-specific reader modules.
 """
 
 import codecs
+import heapq
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -269,8 +270,9 @@ def _compute_stats_from_batches(
                 numeric_values = _numeric_values_for_stats(array)
                 if len(numeric_values) == 0:
                     continue
-                batch_min = pc.min(numeric_values).as_py()
-                batch_max = pc.max(numeric_values).as_py()
+                bounds = pc.min_max(numeric_values)
+                batch_min = bounds["min"].as_py()
+                batch_max = bounds["max"].as_py()
                 batch_sum = pc.sum(numeric_values).as_py()
                 state["_finite"] += len(numeric_values)
                 if state["min"] is None or (batch_min is not None and batch_min < state["min"]):
@@ -299,9 +301,9 @@ def _compute_stats_from_batches(
         if state["_categorical"] and state["_value_counts"] is not None:
             vc_map = state["_value_counts"]
             state["cardinality"] = len(vc_map)
-            sorted_values = sorted(vc_map.items(), key=lambda item: item[1], reverse=True)
+            top_values = heapq.nlargest(top_n, vc_map.items(), key=lambda item: item[1])
             state["top_values"] = [
-                {"value": value, "count": count} for value, count in sorted_values[:top_n]
+                {"value": value, "count": count} for value, count in top_values
             ]
         for key in ("_sum", "_numeric", "_categorical", "_value_counts", "_finite"):
             state.pop(key, None)

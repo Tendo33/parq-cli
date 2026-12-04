@@ -12,12 +12,14 @@ Internal format-specific logic lives in parq/formats/:
 
 import heapq
 import math
+from contextlib import closing
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, List, Optional, Union
 
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from parq.formats import SUPPORTED_INPUT_FORMATS
 from parq.formats._chunk_writers import (
@@ -1143,6 +1145,82 @@ def _diff_rows_bounded(
     )
 
 
+def _diff_aligned_parquet(
+    left: MultiFormatReader,
+    right: MultiFormatReader,
+    key_columns: List[str],
+    columns: List[str],
+) -> Optional[dict]:
+    """Count differences in large aligned snapshots without materializing rows."""
+    if (
+        left._parquet_reader is None
+        or right._parquet_reader is None
+        or left.num_rows != right.num_rows
+        or left.num_rows <= DIFF_MEMORY_ROW_LIMIT
+        or len(key_columns) != 1
+    ):
+        return None
+    key = key_columns[0]
+    if not pa.types.is_integer(left.schema.field(key).type):
+        return None
+
+    previous = None
+    rows_checked = 0
+    changed_count = 0
+    with (
+        closing(_reader_batch_iterator(left, columns)) as left_batches,
+        closing(_reader_batch_iterator(right, columns)) as right_batches,
+    ):
+        for a, b in zip(left_batches, right_batches):
+            if not a.schema.equals(b.schema) or len(a) != len(b) or key not in a.schema.names:
+                return None
+            keys = a.column(key)
+            if not keys.equals(b.column(key)):
+                return None
+            if not len(keys):
+                continue
+            if keys.null_count or (previous is not None and keys[0].as_py() <= previous):
+                return None
+            if len(keys) > 1:
+                increasing = pc.greater(keys.slice(1), keys.slice(0, len(keys) - 1))
+                if not pc.all(increasing).as_py():
+                    return None
+            previous = keys[-1].as_py()
+            rows_checked += len(keys)
+            if a.equals(b, check_metadata=False):
+                continue
+            changed = _changed_parquet_rows(a, b)
+            if changed is None:
+                return None
+            changed_count += changed
+
+    if rows_checked != left.num_rows:
+        return None
+    result = _empty_row_diff()
+    result["changed_count"] = changed_count
+    return result
+
+
+def _changed_parquet_rows(left: pa.RecordBatch, right: pa.RecordBatch) -> Optional[int]:
+    """Count differences for scalar types with exact Arrow/Python equality."""
+    changes = None
+    for a, b in zip(left.columns, right.columns):
+        if a.equals(b):
+            continue
+        if not (
+            pa.types.is_integer(a.type)
+            or pa.types.is_boolean(a.type)
+            or pa.types.is_string(a.type)
+            or pa.types.is_binary(a.type)
+        ):
+            return None
+        unequal = pc.fill_null(pc.not_equal(a, b), False)
+        different_nulls = pc.xor(pc.is_null(a), pc.is_null(b))
+        mask = pc.or_(unequal, different_nulls)
+        changes = mask if changes is None else pc.or_(changes, mask)
+    return 0 if changes is None else pc.sum(changes).as_py()
+
+
 def _duplicated_column_names(names: List[str]) -> set[str]:
     """Return names that occur more than once."""
     return {name for name in names if names.count(name) > 1}
@@ -1239,15 +1317,23 @@ def diff_files(
             name for name in left_names if name in right_names and name not in key_columns
         ]
         selected_columns = list(dict.fromkeys(key_columns + comparable_columns))
-        row_diff = _diff_rows_bounded(
-            left_reader,
-            right_reader,
-            key_columns,
-            selected_columns,
-            comparable_columns,
-            limit,
-            summary_only,
-        )
+        # Detailed diffs need the partitioned path's samples and ordering.
+        # Probing first could read both inputs twice when a late row changes.
+        row_diff = None
+        if summary_only:
+            row_diff = _diff_aligned_parquet(
+                left_reader, right_reader, key_columns, selected_columns
+            )
+        if row_diff is None:
+            row_diff = _diff_rows_bounded(
+                left_reader,
+                right_reader,
+                key_columns,
+                selected_columns,
+                comparable_columns,
+                limit,
+                summary_only,
+            )
         left_rows = left_reader.num_rows
         right_rows = right_reader.num_rows
 

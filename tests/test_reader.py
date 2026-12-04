@@ -1091,6 +1091,65 @@ class TestMultiFormatReader:
         assert result["only_right"] == []
         assert result["changed_rows"] == []
 
+    def test_diff_aligned_parquet_counts_nulls_and_counts_each_row_once(self, tmp_path, monkeypatch):
+        import parq.reader as reader_mod
+
+        left = tmp_path / "left.parquet"
+        right = tmp_path / "right.parquet"
+        pq.write_table(
+            pa.table({"id": [1, 2, 3, 4], "value": ["a", None, "c", None], "n": [1, 2, 3, 4]}),
+            left,
+            row_group_size=2,
+        )
+        pq.write_table(
+            pa.table({"id": [1, 2, 3, 4], "value": ["b", "b", None, None], "n": [0, 2, 3, 4]}),
+            right,
+            row_group_size=3,
+        )
+        expected = diff_files(left, right, ["id"], summary_only=True)
+        monkeypatch.setattr(reader_mod, "DIFF_MEMORY_ROW_LIMIT", 2)
+
+        def unexpected_spill(*args, **kwargs):
+            pytest.fail("Aligned Parquet snapshots should stay in Arrow")
+
+        monkeypatch.setattr(reader_mod, "_diff_rows_partitioned", unexpected_spill)
+        actual = diff_files(left, right, ["id"], summary_only=True)
+        assert actual == expected
+        assert actual["changed_count"] == 3
+
+    def test_diff_aligned_parquet_still_rejects_duplicate_keys(self, tmp_path, monkeypatch):
+        import parq.reader as reader_mod
+
+        path = tmp_path / "duplicates.parquet"
+        pq.write_table(pa.table({"id": [1, 2, 2, 4], "value": [1, 2, 3, 4]}), path)
+        monkeypatch.setattr(reader_mod, "DIFF_MEMORY_ROW_LIMIT", 2)
+        with pytest.raises(ValueError, match="Duplicate key"):
+            diff_files(path, path, ["id"], summary_only=True)
+
+    def test_detailed_parquet_diff_reads_source_rows_once(self, tmp_path, monkeypatch):
+        import parq.reader as reader_mod
+
+        left = tmp_path / "left.parquet"
+        right = tmp_path / "right.parquet"
+        ids = list(range(8))
+        pq.write_table(pa.table({"id": ids, "value": ids}), left)
+        pq.write_table(pa.table({"id": ids, "value": [*ids[:-1], 99]}), right)
+        monkeypatch.setattr(reader_mod, "DIFF_MEMORY_ROW_LIMIT", 4)
+        original = reader_mod._reader_batch_iterator
+        source_rows = {left: 0, right: 0}
+
+        def count_source_rows(reader, columns=None):
+            for batch in original(reader, columns):
+                if reader.file_path in source_rows:
+                    source_rows[reader.file_path] += len(batch)
+                yield batch
+
+        monkeypatch.setattr(reader_mod, "_reader_batch_iterator", count_source_rows)
+        result = diff_files(left, right, ["id"])
+
+        assert source_rows == {left: 8, right: 8}
+        assert result["changed_rows"] == [{"key": 7, "left": {"value": 7}, "right": {"value": 99}}]
+
     def test_diff_partition_matches_small_file_counts(self, tmp_path, monkeypatch):
         """Bucketed diff should keep the same counts as the in-memory path."""
         import parq.reader as reader_mod
