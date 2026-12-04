@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.2.7
+
+- `diff --summary-only` on large aligned Parquet snapshots (over 100,000 rows, single strictly increasing non-null integer key, matching schemas) now compares batches directly in Arrow instead of materializing Python rows and spilling partitions to temporary files, while falling back to the bounded/partitioned path whenever keys or types require it.
+- `stats` computes numeric `min` and `max` in a single `pyarrow.compute.min_max` pass and selects categorical `top_values` with `heapq.nlargest` instead of sorting all distinct values.
+- Enabled additional Ruff suppression and comment hygiene lint rules (`PGH003`, `PGH004`, `TD005`, `FIX001`, `FIX003`, `FIX004`, `ERA001`, `RUF100`).
+
+## 0.2.6
+
+- Rewrote both README editions, fixed stale documentation links, unified screenshots under `docs/screenshots`, and consolidated agent instructions in `AGENTS.md`.
+
 ## 0.2.5
 
 - `diff` on inputs large enough to spill samples the smallest differing keys, matching what a smaller input reports. Each partition used to keep its own smallest keys and the merge kept whichever partition came first, so a spilled diff could report keys that were not the smallest in the file. Counts were never affected, only the `only_left` / `only_right` samples in `plain` and `json` output.
