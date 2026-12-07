@@ -22,10 +22,6 @@
 
 <sub><a href="README.md">简体中文</a> &nbsp;/&nbsp; <strong>English</strong></sub>
 
-<br />
-
-<img src="docs/assets/showcase.webp" alt="parq-cli Terminal Showcase" width="100%" />
-
 </div>
 
 ## Highlights

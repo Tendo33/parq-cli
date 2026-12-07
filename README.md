@@ -22,10 +22,6 @@
 
 <sub><strong>简体中文</strong> &nbsp;/&nbsp; <a href="README_en.md">English</a></sub>
 
-<br />
-
-<img src="docs/assets/showcase.webp" alt="parq-cli 终端展示" width="100%" />
-
 </div>
 
 ## 核心亮点
