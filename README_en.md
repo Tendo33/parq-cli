@@ -1,368 +1,312 @@
 <div align="center">
 
-# parq-cli
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg">
+  <img alt="parq-cli" src="docs/assets/hero-light.svg" width="100%">
+</picture>
 
-**Inspect, convert and compare tabular files from the terminal.**
+<br/>
 
-One command-line tool for `.parquet`, `.csv`, `.tsv` and `.xlsx` that starts fast and never loads a whole large table just to look at it.
+<p><strong>Inspect, split, convert, diff, and merge Parquet, CSV, TSV, and XLSX files from the terminal without loading whole large tables into memory.</strong></p>
 
-[![PyPI](https://img.shields.io/pypi/v/parq-cli?style=flat-square&logo=pypi&logoColor=white)](https://pypi.org/project/parq-cli/)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![PyArrow](https://img.shields.io/badge/PyArrow-18%2B-EE4C2C?style=flat-square&logo=apache&logoColor=white)](https://arrow.apache.org/docs/python/)
-[![Typer](https://img.shields.io/badge/Typer-0.15%2B-000000?style=flat-square&logo=fastapi&logoColor=white)](https://typer.tiangolo.com/)
-[![Rich](https://img.shields.io/badge/Rich-13%2B-FF6B6B?style=flat-square&logo=gnometerminal&logoColor=white)](https://github.com/Textualize/rich)
-[![License](https://img.shields.io/badge/License-MIT-2EA043?style=flat-square)](LICENSE)
+<p>
+  <a href="https://pypi.org/project/parq-cli/"><img src="https://img.shields.io/pypi/v/parq-cli?style=flat-square&label=PyPI&labelColor=18181B&color=06B6D4&logo=pypi&logoColor=FFFFFF" alt="PyPI" /></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.10%2B-27272A?style=flat-square&labelColor=18181B&logo=python&logoColor=E4E4E7" alt="Python 3.10+" /></a>
+  <a href="https://arrow.apache.org/docs/python/"><img src="https://img.shields.io/badge/PyArrow-18%2B-27272A?style=flat-square&labelColor=18181B&logo=apache&logoColor=E4E4E7" alt="PyArrow 18+" /></a>
+  <a href="https://typer.tiangolo.com/"><img src="https://img.shields.io/badge/Typer-0.15%2B-27272A?style=flat-square&labelColor=18181B&logo=fastapi&logoColor=E4E4E7" alt="Typer 0.15+" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3F3F46?style=flat-square&labelColor=18181B" alt="License MIT" /></a>
+</p>
 
-[Quick Start](#quick-start) · [Command Reference](#command-reference) · [Output Modes](#output-modes) · [Large Files](#large-file-notes)
+<p>
+  <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
+  <a href="#capabilities">Capabilities</a> &nbsp;&middot;&nbsp;
+  <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp;
+  <a href="#reference">Reference</a>
+</p>
 
-<sub>[中文](README.md) · English</sub>
-
-<img src="docs/screenshots/parquet-concept.webp" alt="Parquet, CSV, TSV and XLSX inputs flowing into one read path that yields the same rows and columns" width="760">
+<sub><a href="README.md">简体中文</a> &nbsp;·&nbsp; <strong>English</strong></sub>
 
 </div>
 
 ---
 
-## Overview
+## Capabilities
 
-`parq` covers the table-file chores that come up most often:
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>01 · Unified Multi-Format Engine</h3>
+      One CLI across <code>.parquet</code>, <code>.csv</code>, <code>.tsv</code>, and <code>.xlsx</code>. Automatic TSV tab detection, custom <code>--delimiter</code> and <code>--encoding</code> for delimited text, and <code>python-calamine</code> + <code>defusedxml</code> sheet selection by name or 0-based index.
+    </td>
+    <td width="50%" valign="top">
+      <h3>02 · Bounded-Memory Streaming</h3>
+      Lazy imports keep CLI startup fast while PyArrow streams batches cleanly. Parquet reads footer metadata and stops early inside large row groups; CSV streams in a single pass; large <code>diff</code> spills hash-partitioned temp files past 100K rows/side or compares aligned Parquet snapshots directly in Arrow.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>03 · Three Stable Output Modes</h3>
+      Switch cleanly between <code>rich</code> (terminal tables with non-UTF-8 Windows fallback), <code>plain</code> (tab-separated text for shell pipelines), and <code>json</code> (structured payloads for scripts and automation).
+    </td>
+    <td width="50%" valign="top">
+      <h3>04 · Safe Writes & Overwrite Guards</h3>
+      <code>convert</code>, <code>split</code>, and <code>merge</code> refuse overwriting existing files or input paths by default. Passing <code>--force</code> / <code>-F</code> replaces targets only after every new file finishes writing cleanly.
+    </td>
+  </tr>
+</table>
 
-- inspect metadata and schema
-- preview the first or last rows
-- count rows
-- split large files by file count or record count
-- compute lightweight column stats (with cardinality and top values for string columns)
-- convert between supported formats
-- diff two datasets by key
-- merge compatible files
+<div align="center">
+  <img src="docs/screenshots/parquet-concept.webp" alt="Parquet, CSV, TSV, and XLSX inputs flowing into one read path that yields uniform rows and columns" width="760">
+  <br/>
+  <sub>Four tabular formats routed through one Arrow batch pipeline across 10 subcommands and 3 output modes</sub>
+</div>
 
-The CLI keeps startup light with lazy imports, keeps `plain` and `json` output modes for scripting, and avoids pointless full-table materialization for large CSV/XLSX workflows.
+---
 
-## Installation
+## Quick Start
+
+### Installation
 
 ```bash
 pip install parq-cli
 ```
 
-Reading `.xlsx` needs the optional extra (reads use `python-calamine`, writes use `openpyxl`):
+Install the optional extra for `.xlsx` support (`python-calamine` + `defusedxml` for reads, `openpyxl` for writes):
 
 ```bash
 pip install "parq-cli[xlsx]"
 ```
 
-## Quick Start
-
-One file is enough to see what `parq` does. With `data.parquet` in the current directory:
+### Common Workflows
 
 ```bash
+# Inspect metadata, schema, preview rows, and row counts
 parq meta data.parquet
-parq head -n 3 data.parquet
-parq count data.parquet
-```
-
-`parq meta` prints the path, format, column count, file size and row-group count; `parq head -n 3` prints the first three rows as a table; `parq count` prints the total row count. Add `--output json` to any of them when a script needs to parse the result.
-
-The commands that come up most often:
-
-```bash
-# Inspect metadata
-parq meta data.parquet
-parq meta --fast data.csv
-
-# Show schema
-parq schema data.xlsx
-
-# Preview rows
-parq head data.parquet
+parq meta --fast large.csv
+parq schema report.xlsx
 parq head -n 10 --columns id,name data.csv
 parq tail -n 20 data.csv
-
-# Count rows
 parq count data.parquet
 
-# Split files
-parq split data.csv --record-count 100000 -n "chunks/part-%03d.csv"
-parq split data.parquet --file-count 4 -n "chunks/part-%02d.parquet"
-parq split data.csv --record-count 100000 -n "out/part-%03d.csv" --force
+# Lightweight column statistics (numeric summaries + exact string/bool/date cardinality & top values)
+parq stats sales.parquet --columns amount,category --limit 10 --top-n 10
 
-# Column statistics (string columns include cardinality and top values)
-parq stats sales.parquet --columns amount,category --limit 10
-parq stats sales.parquet --columns category --top-n 10
-
-# Format conversion (with a live progress bar)
+# Format conversion and splitting (format follows target suffix: .parquet / .csv / .tsv / .xlsx)
 parq convert raw.xlsx cleaned.parquet
-parq convert source.parquet export.csv --columns id,name,status
-parq convert source.parquet export.csv --force
+parq split data.csv --record-count 100000 -n "chunks/part-%03d.csv"
 
-# Read TSV files or use a custom delimiter
-parq head data.tsv
-parq head --delimiter ";" data.csv
-
-# Read a specific XLSX sheet
-parq head --sheet Sheet2 report.xlsx
-parq head --sheet 1 report.xlsx
-
-# Dataset diff
+# Keyed dataset diff and compatible file merge
 parq diff old.parquet new.parquet --key id --columns status,amount
-parq diff left.csv right.csv --key id --summary-only
-
-# Merge compatible inputs (with a live progress bar)
-parq merge part-001.parquet part-002.parquet merged.parquet
 parq merge chunks/*.parquet merged.parquet --force
+
+# TSV auto-detection, custom delimiters/encodings, and XLSX sheet selection
+parq head data.tsv
+parq head --delimiter ";" --encoding gbk legacy.csv
+parq head --sheet "Sales" report.xlsx
 ```
 
-## How a command runs
+> [!TIP]
+> Add `--output json` (or `--output plain`) to any command for scripting and CI pipelines. For very large CSV or XLSX files, run `parq meta --fast` to skip expensive full row counts.
 
-Every subcommand takes the same path: the extension picks a reader, the reader yields Arrow batches, and the formatter renders them in the selected output mode.
+---
+
+## Architecture
+
+Every subcommand follows one pipeline: the file extension selects a format reader, the reader streams bounded-memory Arrow record batches, and the command engine hands results to the selected output formatter.
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#18181B', 'primaryTextColor': '#F4F4F5', 'primaryBorderColor': '#3F3F46', 'lineColor': '#71717A', 'secondaryColor': '#27272A', 'tertiaryColor': '#09090B', 'fontFamily': 'ui-sans-serif, system-ui, sans-serif'}}}%%
 flowchart LR
-    A[parq COMMAND FILE<br/>global + subcommand options] --> B{Extension}
-    B -->|.parquet| C[Parquet reader<br/>footer metadata, row groups]
-    B -->|.csv / .tsv| D[CSV reader<br/>streaming blocks, --encoding]
-    B -->|.xlsx| E[XLSX reader<br/>python-calamine, --sheet]
-    C --> F[Arrow batches<br/>lazy, bounded memory]
-    D --> F
-    E --> F
-    F --> G[Command logic<br/>meta, head, stats, diff, merge, convert]
-    G --> H{--output}
-    H -->|rich| I[Terminal table]
-    H -->|plain| J[Tab-separated text]
-    H -->|json| K[Structured JSON]
+    A["parq COMMAND FILE<br/>global + subcommand options"] --> B["Format Dispatch<br/>.parquet / .csv / .tsv / .xlsx"]
+    B --> C["Parquet / CSV / XLSX Reader<br/>footer · 1 MiB blocks · calamine"]
+    C --> D["PyArrow Record Batches<br/>lazy, bounded memory"]
+    D --> E["Command Engine<br/>inspect · split · stats · convert · diff · merge"]
+    E --> F["Output Formatter<br/>rich · plain · json"]
 
-    classDef client fill:#3B82F6,stroke:#2563EB,color:#fff,stroke-width:2px
-    classDef service fill:#10B981,stroke:#059669,color:#fff,stroke-width:2px
-    classDef data fill:#8B5CF6,stroke:#7C3AED,color:#fff,stroke-width:2px
-    classDef choice fill:#F59E0B,stroke:#D97706,color:#fff,stroke-width:2px
-
-    class A client
-    class C,D,E,F,G service
-    class I,J,K data
-    class B,H choice
+    classDef surface fill:#18181B,stroke:#3F3F46,color:#F4F4F5,stroke-width:1.2px
+    classDef accent fill:#06B6D4,stroke:#06B6D4,color:#09090B,stroke-width:1.4px
+    class A,B,C,E,F surface
+    class D accent
 ```
 
-## Supported formats
+### Supported Formats
 
-| Command | Parquet | CSV | TSV | XLSX |
-| --- | --- | --- | --- | --- |
-| `meta` | yes | yes | yes | yes |
-| `schema` | yes | yes | yes | yes |
+| Command | Parquet (`.parquet`) | CSV (`.csv`) | TSV (`.tsv`) | XLSX (`.xlsx`) |
+| --- | :---: | :---: | :---: | :---: |
+| `meta` / `schema` / `count` | yes | yes | yes | yes |
 | `head` / `tail` | yes | yes | yes | yes |
-| `count` | yes | yes | yes | yes |
-| `split` | yes | yes | yes | yes |
 | `stats` | yes | yes | yes | yes |
-| `convert` | yes | yes | yes | yes |
+| `split` / `convert` / `merge` | yes | yes | yes | yes |
 | `diff` | yes | yes | yes | yes |
-| `merge` | yes | yes | yes | yes |
 
-Formula cells are read from Excel's cached value, so a formula Excel has not calculated comes back empty. `.tsv` is detected by extension and uses tabs automatically; other delimiters come from `--delimiter`. CSV and TSV reads default to UTF-8; pass `--encoding gbk` (or another codec) for anything else, and a column that does not decode with it fails the read, including a header. Writes stay UTF-8.
+> [!NOTE]
+> XLSX formula cells return Excel's cached value (uncached formulas read as null). CSV/TSV reads default to UTF-8; passing another codec with `--encoding` (such as `gbk`) fails fast if any header or column cannot decode cleanly. All writes stay UTF-8.
 
-## Command Reference
+---
 
-### `meta`
+## Reference
+
+| Command | Purpose | Key Flags |
+| --- | --- | --- |
+| `parq meta FILE` | File-level metadata (format, columns, size, row groups) | `--fast` |
+| `parq schema FILE` | Column names, Arrow types, and nullability | — |
+| `parq head FILE` / `tail FILE` | Preview first or last N rows (default 5) | `-n`, `--columns` |
+| `parq count FILE` | Return total row count | — |
+| `parq split FILE` | Split by target file count or records per file | `--file-count`, `--record-count`, `-n`, `--force` |
+| `parq stats FILE` | Per-column summaries, exact cardinality, and top values | `--columns`, `--limit`, `--top-n` |
+| `parq convert SOURCE OUTPUT` | Stream-convert between Parquet, CSV, TSV, and XLSX | `--columns`, `--force` |
+| `parq diff LEFT RIGHT` | Compare two datasets by key and schema | `--key`, `--columns`, `--summary-only`, `--limit` |
+| `parq merge IN1 IN2 ... OUT` | Merge multiple schema-compatible files | `--force` |
+
+> [!IMPORTANT]
+> `--output`, `--delimiter`, `--sheet`, and `--encoding` work both before and on a subcommand; when set in both places, the **subcommand flag wins**. On `convert`, `--output` / `-o` still controls display formatting while the destination file is the `OUTPUT` positional argument.
+
+<details>
+<summary><strong>Full CLI Command Reference</strong></summary>
+
+### `meta` and `schema`
 
 ```bash
 parq meta FILE
 parq meta --fast FILE
-```
-
-Shows file-level metadata: path, format, column count, file size, row-group count, and where available the row count and Parquet-specific metadata. `--fast` is the quick probe for large CSV/XLSX files; it skips expensive fields such as the full row count.
-
-### `schema`
-
-```bash
 parq schema FILE
 ```
 
-Shows column names, types and nullability.
+- `meta` displays path, format, column count, file size, row-group count, and (when available) row count and Parquet-specific metadata. `--fast` skips full row scans on large CSV/XLSX files.
+- `schema` displays column names, Arrow types, and nullability.
 
-### `head` and `tail`
+### `head`, `tail`, and `count`
 
 ```bash
-parq head FILE
-parq head -n 20 FILE
 parq head -n 20 --columns id,name FILE
-
-parq tail FILE
-parq tail -n 20 FILE
 parq tail -n 20 --columns id,name FILE
-```
-
-- the default preview is `5` rows
-- `--columns` takes a comma-separated list
-- a missing file returns a friendly error with exit code `1`
-- a header-only CSV/XLSX returns an empty preview that still lists the columns
-- a completely empty CSV with no header returns the friendly `Empty CSV file` error
-
-### `count`
-
-```bash
 parq count FILE
 ```
 
-Returns the total row count.
+- Default preview is `5` rows; `--columns` takes a comma-separated list.
+- Missing files return a readable error with exit code `1`; header-only CSV/XLSX returns an empty preview preserving columns; completely empty CSV returns `Empty CSV file`.
 
 ### `split`
 
 ```bash
-parq split FILE --file-count N
-parq split FILE --record-count N
-parq split FILE --record-count 100000 -n "chunks/part-%03d.parquet"
+parq split FILE --file-count 4 -n "chunks/part-%02d.parquet"
 parq split FILE --record-count 100000 -n "chunks/part-%03d.csv" --force
 ```
 
-- pass exactly one of `--file-count` or `--record-count`
-- the output format follows the `--name-format` suffix, including `.tsv`
-- existing target files raise an error; `--force` / `-F` overwrites them
-- in `--record-count` mode CSV streams in one pass and the progress bar stays indeterminate
-- XLSX is parsed once before writing; in `--record-count` mode its progress bar is indeterminate too
+- Pass exactly one of `--file-count` or `--record-count`. Output format follows the `--name-format` (`-n`) extension (`.parquet`, `.csv`, `.tsv`, `.xlsx`).
+- Existing targets raise an error unless `--force` / `-F` is supplied, which replaces existing parts only after all new parts succeed.
 
 ### `stats`
 
 ```bash
-parq stats FILE
-parq stats FILE --columns amount,category
-parq stats FILE --limit 20
-parq stats FILE --columns category --top-n 10
+parq stats FILE --columns amount,category --limit 20 --top-n 10
 ```
 
-Computes lightweight per-column statistics:
-
-- numeric columns report `count`, `null_count`, `min`, `max`, `mean`
-- string, boolean and date columns also report `cardinality` and `top_values` (the N most frequent values with their counts)
-- `--top-n` defaults to `5`; set it to `0` to suppress top values
-- `--limit` defaults to `50`, so a wide table does not flood the terminal
-- cardinality and top values stay exact beyond 10,000 distinct values
-- nulls stay in `null_count` and are never treated as empty strings
+- Numeric columns report `count`, `null_count`, `min`, `max`, `mean` (ignoring `NaN` in aggregates while keeping `NaN` in non-null count).
+- String, boolean, and date columns also report exact `cardinality` and `top_values` (remains exact past 10,000 distinct values; nulls stay in `null_count`).
+- Defaults: `--limit 50`, `--top-n 5` (set `0` to suppress top values).
 
 ### `convert`
 
 ```bash
-parq convert SOURCE OUTPUT
-parq convert SOURCE OUTPUT --columns id,name,status
-parq convert SOURCE OUTPUT --force
+parq convert SOURCE OUTPUT --columns id,name,status --force
 ```
 
-The output format follows the `OUTPUT` suffix.
-
-- current targets are `.parquet`, `.csv`, `.tsv` and `.xlsx`
-- paths that can stream do stream
-- a live progress bar runs during the conversion; CSV stays indeterminate because the row count is unknown up front
-- existing output files raise an error; `--force` / `-F` overwrites them
+- Output format follows the `OUTPUT` suffix; refuses writing to the input file path.
+- Displays a live progress bar (indeterminate for CSV since total row count is unknown up front).
 
 ### `diff`
 
 ```bash
 parq diff LEFT RIGHT --key id
-parq diff LEFT RIGHT --key id1,id2 --columns status,amount
-parq diff LEFT RIGHT --key id --summary-only
+parq diff LEFT RIGHT --key id1,id2 --columns status,amount --limit 20
+parq diff LEFT RIGHT --key id --summary-only --output json
 ```
 
-Compares two datasets by key and reports the row-count delta, rows only on the left, rows only on the right, changed rows for the selected columns, and schema-only columns plus same-name type mismatches.
-
-- `--key` is required
-- inputs can be Parquet, CSV, TSV or XLSX
-- `--delimiter`, `--encoding` and `--sheet` apply to both inputs
-- an XLSX diff parses the whole selected sheet, so a later value can widen a column before types are compared
-- a type difference is always reported; text from `str(value)` is not a cell edit, any other text is; keys stay exact, so `1` and `"1"` do not match
-- duplicate keys on either side are an error
-- null keys appear in the sample; a list or struct column cannot be a key
-- past 100,000 rows on a side the rows are hashed into temporary files instead of holding every key in memory
-- `--summary-only` keeps the counts and type mismatches and omits sample rows
-- `--limit` caps how many sample rows are printed per category, default `20`
+- `--key` is required (single or comma-separated composite key). Duplicate keys on either side error immediately; list and struct columns cannot be keys.
+- Reports row-count delta, left-only/right-only samples, modified rows on selected columns, schema-only columns, and same-name type mismatches (`schema_type_mismatches`).
+- Type differences are always reported. Widened `str(value)` text is not counted as a cell edit; other text changes are. Keys match by exact value (`1` and `"1"` do not match), with `NaN == NaN`.
+- `--delimiter`, `--encoding`, and `--sheet` apply to both inputs.
 
 ### `merge`
 
 ```bash
 parq merge INPUT1 INPUT2 OUTPUT
-parq merge chunks/*.parquet merged.parquet
 parq merge chunks/*.parquet merged.parquet --force
 ```
 
-Merges several compatible inputs into one output file; the last positional argument is the output path.
+- The final positional argument is the output path, whose suffix determines output format. Input schemas must match or be safely unifiable by Arrow.
+- Refuses overwriting any input file; global `--delimiter`, `--encoding`, and `--sheet` apply to every input.
 
-- schemas must be identical or safely unifiable by Arrow
-- existing output files raise an error; `--force` / `-F` overwrites them
-- the output format follows the output suffix, including `.tsv`
-- the global `--delimiter`, `--encoding` and `--sheet` apply to every input
-- a live progress bar runs during the merge
+</details>
 
-## Output Modes
+<details>
+<summary><strong>Global Options & Output Modes</strong></summary>
 
-Global options:
-
-- `--version`, `-v`: print the version. Put it before the subcommand: `parq --version`
-- `--output`, `-o`: pick the output format (`rich` | `plain` | `json`)
-- `--delimiter`, `-d`: CSV/TSV input delimiter, default `,`; `.tsv` uses tabs automatically
-- `--encoding`: CSV/TSV input encoding, default `utf8`; writes stay UTF-8
-- `--sheet`: XLSX sheet name or 0-based index, default the active sheet; an all-digit value is an index, even for a sheet actually named `1` or `2`
-- `--help`: show help
-
-`--output`, `--delimiter`, `--sheet` and `--encoding` work before the subcommand and on it; when both are set, the subcommand wins. On `convert`, `--output` / `-o` still selects the display format, and the destination is the `OUTPUT` positional.
+| Flag | Short | Description | Default |
+| --- | --- | --- | --- |
+| `--version` | `-v` | Print version (place before subcommand: `parq --version`) | — |
+| `--output` | `-o` | Output mode: `rich` \| `plain` \| `json` | `rich` |
+| `--delimiter` | `-d` | Single-ASCII delimiter for CSV/TSV (`.tsv` defaults to tab) | `,` |
+| `--encoding` | — | Input encoding for CSV/TSV (e.g., `utf8`, `gbk`); writes stay UTF-8 | `utf8` |
+| `--sheet` | — | XLSX sheet name or 0-based index (all-digit strings are indices) | active sheet |
+| `--help` | — | Show help message | — |
 
 | Mode | Best for |
 | --- | --- |
-| `rich` | reading in a terminal |
-| `plain` | low overhead, easy for shell pipelines |
-| `json` | scripts and integrations |
+| `rich` | Interactive terminal reading (safe heading fallback on non-UTF-8 Windows consoles) |
+| `plain` | Low-overhead tab-separated text for `awk` / `cut` shell pipelines |
+| `json` | Stable structured JSON for scripts and CI integrations |
 
 ```bash
 parq meta data.parquet --output json
 parq --output plain stats data.csv
-parq --delimiter ";" head semicolon_data.csv
-parq --sheet "Sales" head report.xlsx
 parq diff left.parquet right.parquet --key id --summary-only --output json
 ```
 
-On Windows terminals that are not UTF-8, Rich headings fall back to a safe style instead of crashing on emoji or unusual characters.
+</details>
 
-## Large File Notes
+<details>
+<summary><strong>Large File Notes & Memory Guarantees</strong></summary>
 
-- Parquet metadata and row counts come from the file footer. `head` stops once it has the requested rows, including when they sit inside one large row group; `tail` reads only the row groups holding the last rows.
-- CSV `tail` scans the file once, keeps the trailing Arrow batches and slices the last rows.
-- CSV `split --record-count` and `convert` stream in one pass, so their progress bars stay indeterminate until the pass ends.
-- For large CSV/XLSX, `meta --fast` is the quickest way to probe metadata.
-- `parq schema` and a short `head` sample only the first 1000 XLSX rows. `count`, `tail`, `stats`, `convert`, `split`, `merge` and `diff` parse the selected sheet once, widen a column when a later value does not fit the sample, and keep those rows in memory.
-- `split --record-count` keeps its progress bar indeterminate while writing.
-- `diff` indexes at most 100,000 rows per side in memory and hash-partitions the rest into temporary Parquet files.
+- **Parquet**: Metadata and row counts read straight from the footer. `head` stops once requested rows are fetched (even inside a single large row group); `tail` reads only the trailing row groups.
+- **CSV / TSV**: PyArrow infers types in 1 MiB blocks. `tail` scans once and slices trailing Arrow batches; `split --record-count` and `convert` stream in a single pass with an indeterminate progress bar.
+- **XLSX**: `schema` and short `head` sample the first 1,000 rows. `count`, `tail`, `stats`, `convert`, `split`, `merge`, and `diff` parse the selected sheet once via `python-calamine`, widen columns when later rows require it, and reuse those rows.
+- **Large `diff`**:
+  - Past 100,000 rows on either side, rows are hash-partitioned into temporary Parquet files instead of holding all keys in memory.
+  - For aligned Parquet snapshots (>100,000 rows, single strictly increasing non-null integer key, matching schemas), `diff --summary-only` compares Arrow batches directly without materializing Python rows or spilling temp partitions.
+- For repeated analytical workflows on large files, converting CSV/XLSX to Parquet once with `parq convert` delivers the best throughput.
 
-For repeated heavy workflows, converting large CSV/XLSX files to Parquet is still the best path for throughput.
+</details>
 
-## Development
+<details>
+<summary><strong>Development, Testing & Documentation</strong></summary>
 
 ```bash
+# Install dev dependencies (pick one)
 uv sync --extra dev
-```
-
-or:
-
-```bash
 pip install -e ".[dev]"
-```
 
-Common commands:
-
-```bash
+# Run CLI, test suite, and linter
 python -m parq --help
 pytest -m "not performance"
 pytest tests/test_performance.py -m performance -q -s
 ruff check parq tests
-ruff check --fix parq tests
 pytest --cov=parq --cov-report=html
 ```
 
-## Documentation
+Related documentation:
 
-- [docs/QUICKSTART.md](docs/QUICKSTART.md): a guided first session, including test-data generation
-- [examples/README.md](examples/README.md): sample files and worked examples
-- [docs/RELEASE.md](docs/RELEASE.md): how a release is cut
+- [docs/QUICKSTART.md](docs/QUICKSTART.md) — guided walkthrough with sample data generation
+- [examples/README.md](examples/README.md) — sample files and worked examples
+- [docs/RELEASE.md](docs/RELEASE.md) — release and PyPI publishing checklist
+- [CHANGELOG.md](CHANGELOG.md) — version history
 
-## Status
+</details>
 
-Implemented: metadata and schema inspection, head / tail preview, row counting, file splitting (with progress bar and `--force`), column statistics (numeric plus string cardinality/top values), format conversion (with progress bar), keyed dataset diff, compatible file merge, TSV auto-detection with custom delimiters, and XLSX sheet selection.
+---
 
-The work left is deeper performance tuning, richer diff workflows and fuller reporting, not building the core commands from scratch.
-
-## License
-
-[MIT](LICENSE)
+<div align="center">
+  <sub>Licensed under <a href="LICENSE">MIT</a> &nbsp;·&nbsp; Built by <a href="https://github.com/Tendo33">Simon Sun (@Tendo33)</a></sub>
+</div>

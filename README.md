@@ -1,368 +1,312 @@
 <div align="center">
 
-# parq-cli
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg">
+  <img alt="parq-cli" src="docs/assets/hero-light.svg" width="100%">
+</picture>
 
-**在终端里查看、转换、对比表格文件。**
+<br/>
 
-一个覆盖 `.parquet`、`.csv`、`.tsv`、`.xlsx` 的命令行工具，启动快，大文件不整表读进内存。
+<p><strong>在终端里检查、拆分、转换、对比与合并 Parquet、CSV、TSV 和 XLSX 表格文件，启动轻快，大文件不整表载入内存。</strong></p>
 
-[![PyPI](https://img.shields.io/pypi/v/parq-cli?style=flat-square&logo=pypi&logoColor=white)](https://pypi.org/project/parq-cli/)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![PyArrow](https://img.shields.io/badge/PyArrow-18%2B-EE4C2C?style=flat-square&logo=apache&logoColor=white)](https://arrow.apache.org/docs/python/)
-[![Typer](https://img.shields.io/badge/Typer-0.15%2B-000000?style=flat-square&logo=fastapi&logoColor=white)](https://typer.tiangolo.com/)
-[![Rich](https://img.shields.io/badge/Rich-13%2B-FF6B6B?style=flat-square&logo=gnometerminal&logoColor=white)](https://github.com/Textualize/rich)
-[![License](https://img.shields.io/badge/License-MIT-2EA043?style=flat-square)](LICENSE)
+<p>
+  <a href="https://pypi.org/project/parq-cli/"><img src="https://img.shields.io/pypi/v/parq-cli?style=flat-square&label=PyPI&labelColor=18181B&color=06B6D4&logo=pypi&logoColor=FFFFFF" alt="PyPI" /></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.10%2B-27272A?style=flat-square&labelColor=18181B&logo=python&logoColor=E4E4E7" alt="Python 3.10+" /></a>
+  <a href="https://arrow.apache.org/docs/python/"><img src="https://img.shields.io/badge/PyArrow-18%2B-27272A?style=flat-square&labelColor=18181B&logo=apache&logoColor=E4E4E7" alt="PyArrow 18+" /></a>
+  <a href="https://typer.tiangolo.com/"><img src="https://img.shields.io/badge/Typer-0.15%2B-27272A?style=flat-square&labelColor=18181B&logo=fastapi&logoColor=E4E4E7" alt="Typer 0.15+" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3F3F46?style=flat-square&labelColor=18181B" alt="License MIT" /></a>
+</p>
 
-[快速开始](#快速开始) · [命令参考](#命令参考) · [输出模式](#输出模式) · [大文件](#大文件说明)
+<p>
+  <a href="#快速开始">快速开始</a> &nbsp;&middot;&nbsp;
+  <a href="#核心能力">核心能力</a> &nbsp;&middot;&nbsp;
+  <a href="#执行架构">执行架构</a> &nbsp;&middot;&nbsp;
+  <a href="#命令参考">命令参考</a>
+</p>
 
-<sub>中文 · [English](README_en.md)</sub>
-
-<img src="docs/screenshots/parquet-concept.webp" alt="Parquet、CSV、TSV、XLSX 四种表格输入汇入同一条读取路径，输出统一的行列结果" width="760">
+<sub><strong>简体中文</strong> &nbsp;·&nbsp; <a href="README_en.md">English</a></sub>
 
 </div>
 
 ---
 
-## 简介
+## 核心能力
 
-`parq` 面向日常最常见的表格文件操作：
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>01 · 统一多格式读取</h3>
+      同一套 CLI 命令覆盖 <code>.parquet</code>、<code>.csv</code>、<code>.tsv</code> 与 <code>.xlsx</code>。支持按扩展名自动识别 TSV、自定义 <code>--delimiter</code> 与 <code>--encoding</code>，以及基于 <code>python-calamine</code> + <code>defusedxml</code> 的 XLSX 工作表按名/按序号读取。
+    </td>
+    <td width="50%" valign="top">
+      <h3>02 · 有界内存流式处理</h3>
+      基于 PyArrow 分批读取，惰性导入保持启动轻快。Parquet 直接读取 footer 并支持 row group 内部提前停止，CSV 单遍流式拆分/转换，大文件 <code>diff</code> 超过单侧 10 万行自动按主键散列落盘，或在对齐的 Parquet 快照上走 Arrow 直接批对比。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>03 · 三种稳定输出契约</h3>
+      内置 <code>rich</code>（终端表格，非 UTF-8 Windows 终端自动安全降级）、<code>plain</code>（制表符分隔，适合 shell 管道）与 <code>json</code>（结构化结果，适合自动化与脚本集成）三种输出模式。
+    </td>
+    <td width="50%" valign="top">
+      <h3>04 · 安全写盘与覆盖保护</h3>
+      <code>convert</code>、<code>split</code>、<code>merge</code> 默认拒绝覆盖既有目标文件或覆盖输入路径自身；传入 <code>--force</code> / <code>-F</code> 时仅在全部新文件写完后原子替换，出错不破坏原文件。
+    </td>
+  </tr>
+</table>
 
-- 查看元数据和 schema
-- 预览前几行或后几行
-- 统计总行数
-- 按文件数或记录数拆分文件
-- 生成轻量列统计（字符串列带基数和出现最多的值）
-- 在多种格式之间转换
-- 按主键对比两份数据
-- 合并兼容文件
+<div align="center">
+  <img src="docs/screenshots/parquet-concept.webp" alt="Parquet、CSV、TSV、XLSX 四种表格输入汇入同一条读取路径，输出统一的行列结果" width="760">
+  <br/>
+  <sub>四种表格输入汇入同一条 Arrow 读取路径，统一服务 10 个子命令与 3 种输出模式</sub>
+</div>
 
-CLI 用惰性导入保持启动轻快；`plain` 和 `json` 两种输出模式留给脚本；对大 CSV/XLSX 的若干场景避免无意义的整表物化。
+---
 
-## 安装
+## 快速开始
+
+### 安装
 
 ```bash
 pip install parq-cli
 ```
 
-要读 `.xlsx` 需要可选依赖（读取用 `python-calamine`，写出用 `openpyxl`）：
+需要读写 `.xlsx` 时安装可选依赖（读取用 `python-calamine` 与 `defusedxml`，写出用 `openpyxl`）：
 
 ```bash
 pip install "parq-cli[xlsx]"
 ```
 
-## 快速开始
-
-一个文件就能看出 `parq` 在做什么。把 `data.parquet` 放在当前目录下：
+### 常用工作流
 
 ```bash
+# 快速探查元数据、schema、前几行与总行数
 parq meta data.parquet
-parq head -n 3 data.parquet
-parq count data.parquet
-```
-
-`parq meta` 打印路径、格式、列数、文件大小和 row group 数量；`parq head -n 3` 以表格打印前三行；`parq count` 打印总行数。脚本里要用的话，任何一条命令加上 `--output json` 都能拿到结构化结果。
-
-最常用的命令：
-
-```bash
-# 查看元数据
-parq meta data.parquet
-parq meta --fast data.csv
-
-# 查看 schema
-parq schema data.xlsx
-
-# 预览数据
-parq head data.parquet
+parq meta --fast large.csv
+parq schema report.xlsx
 parq head -n 10 --columns id,name data.csv
 parq tail -n 20 data.csv
-
-# 统计总行数
 parq count data.parquet
 
-# 拆分文件
-parq split data.csv --record-count 100000 -n "chunks/part-%03d.csv"
-parq split data.parquet --file-count 4 -n "chunks/part-%02d.parquet"
-parq split data.csv --record-count 100000 -n "out/part-%03d.csv" --force
+# 轻量列统计（数值列统计 + 字符串/布尔/时间列的精确基数与 top values）
+parq stats sales.parquet --columns amount,category --limit 10 --top-n 10
 
-# 列统计（字符串列包含基数和出现最多的值）
-parq stats sales.parquet --columns amount,category --limit 10
-parq stats sales.parquet --columns category --top-n 10
-
-# 格式转换（带实时进度条）
+# 格式转换与文件拆分（输出格式由目标后缀决定，支持 .parquet / .csv / .tsv / .xlsx）
 parq convert raw.xlsx cleaned.parquet
-parq convert source.parquet export.csv --columns id,name,status
-parq convert source.parquet export.csv --force
+parq split data.csv --record-count 100000 -n "chunks/part-%03d.csv"
 
-# 读取 TSV 或自定义分隔符
-parq head data.tsv
-parq head --delimiter ";" data.csv
-
-# 读取 XLSX 的指定工作表
-parq head --sheet Sheet2 report.xlsx
-parq head --sheet 1 report.xlsx
-
-# 数据对比
+# 主键对比与兼容文件合并
 parq diff old.parquet new.parquet --key id --columns status,amount
-parq diff left.csv right.csv --key id --summary-only
-
-# 合并兼容输入（带实时进度条）
-parq merge part-001.parquet part-002.parquet merged.parquet
 parq merge chunks/*.parquet merged.parquet --force
+
+# 读取 TSV、自定义分隔符、指定编码或指定 XLSX 工作表
+parq head data.tsv
+parq head --delimiter ";" --encoding gbk legacy.csv
+parq head --sheet "Sales" report.xlsx
 ```
 
-## 命令如何执行
+> [!TIP]
+> 在脚本或 CI 中消费结果时，给任意命令加上 `--output json`（或 `--output plain`）；探查超大 CSV / XLSX 文件时优先使用 `parq meta --fast` 跳过全表行数统计。
 
-所有子命令走同一条路径：扩展名决定用哪个 reader，reader 产出 Arrow batch，最后由 formatter 按选定的输出模式渲染。
+---
+
+## 执行架构
+
+所有子命令共享同一条执行链路：按文件后缀分派格式 reader，产出有界内存的 Arrow batch，再由子命令逻辑与输出格式化器渲染。
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#18181B', 'primaryTextColor': '#F4F4F5', 'primaryBorderColor': '#3F3F46', 'lineColor': '#71717A', 'secondaryColor': '#27272A', 'tertiaryColor': '#09090B', 'fontFamily': 'ui-sans-serif, system-ui, sans-serif'}}}%%
 flowchart LR
-    A[parq COMMAND FILE<br/>全局 + 子命令选项] --> B{扩展名}
-    B -->|.parquet| C[Parquet reader<br/>footer 元数据、row group]
-    B -->|.csv / .tsv| D[CSV reader<br/>分块流式、--encoding]
-    B -->|.xlsx| E[XLSX reader<br/>python-calamine、--sheet]
-    C --> F[Arrow batch<br/>惰性读取，内存有界]
-    D --> F
-    E --> F
-    F --> G[命令逻辑<br/>meta、head、stats、diff、merge、convert]
-    G --> H{--output}
-    H -->|rich| I[终端表格]
-    H -->|plain| J[制表符分隔文本]
-    H -->|json| K[结构化 JSON]
+    A["parq COMMAND FILE<br/>global + subcommand options"] --> B["Format Dispatch<br/>.parquet / .csv / .tsv / .xlsx"]
+    B --> C["Parquet / CSV / XLSX Reader<br/>footer · 1 MiB blocks · calamine"]
+    C --> D["PyArrow Record Batches<br/>lazy, bounded memory"]
+    D --> E["Command Engine<br/>inspect · split · stats · convert · diff · merge"]
+    E --> F["Output Formatter<br/>rich · plain · json"]
 
-    classDef client fill:#3B82F6,stroke:#2563EB,color:#fff,stroke-width:2px
-    classDef service fill:#10B981,stroke:#059669,color:#fff,stroke-width:2px
-    classDef data fill:#8B5CF6,stroke:#7C3AED,color:#fff,stroke-width:2px
-    classDef choice fill:#F59E0B,stroke:#D97706,color:#fff,stroke-width:2px
-
-    class A client
-    class C,D,E,F,G service
-    class I,J,K data
-    class B,H choice
+    classDef surface fill:#18181B,stroke:#3F3F46,color:#F4F4F5,stroke-width:1.2px
+    classDef accent fill:#06B6D4,stroke:#06B6D4,color:#09090B,stroke-width:1.4px
+    class A,B,C,E,F surface
+    class D accent
 ```
 
-## 支持的格式
+### 格式支持矩阵
 
-| 命令 | Parquet | CSV | TSV | XLSX |
-| --- | --- | --- | --- | --- |
-| `meta` | 支持 | 支持 | 支持 | 支持 |
-| `schema` | 支持 | 支持 | 支持 | 支持 |
+| 命令 | Parquet (`.parquet`) | CSV (`.csv`) | TSV (`.tsv`) | XLSX (`.xlsx`) |
+| --- | :---: | :---: | :---: | :---: |
+| `meta` / `schema` / `count` | 支持 | 支持 | 支持 | 支持 |
 | `head` / `tail` | 支持 | 支持 | 支持 | 支持 |
-| `count` | 支持 | 支持 | 支持 | 支持 |
-| `split` | 支持 | 支持 | 支持 | 支持 |
 | `stats` | 支持 | 支持 | 支持 | 支持 |
-| `convert` | 支持 | 支持 | 支持 | 支持 |
+| `split` / `convert` / `merge` | 支持 | 支持 | 支持 | 支持 |
 | `diff` | 支持 | 支持 | 支持 | 支持 |
-| `merge` | 支持 | 支持 | 支持 | 支持 |
 
-公式单元格读取的是 Excel 已算出的缓存值，没有缓存的公式会是空值。`.tsv` 按扩展名自动使用制表符，其它分隔符用 `--delimiter`。CSV/TSV 默认按 UTF-8 读取，其它编码用 `--encoding`（例如 `gbk`）；某一列无法按该编码解码时读取会失败，表头对不上该编码时也一样。写出仍然是 UTF-8。
+> [!NOTE]
+> XLSX 公式单元格读取的是 Excel 已保存的缓存值，没有缓存的公式会返回空值。CSV / TSV 默认按 UTF-8 读取，使用 `--encoding` 指定其它编码（如 `gbk`）时若列名或数据字节解码失败会立即报错；所有写出文件统一为 UTF-8。
+
+---
 
 ## 命令参考
 
-### `meta`
+| 命令 | 用途 | 关键选项 |
+| --- | --- | --- |
+| `parq meta FILE` | 查看文件级元数据（格式、列数、大小、row group 等） | `--fast` |
+| `parq schema FILE` | 查看列名、Arrow 类型与 nullable 属性 | — |
+| `parq head FILE` / `tail FILE` | 预览前 N 行或后 N 行（默认 5 行） | `-n`, `--columns` |
+| `parq count FILE` | 统计总行数 | — |
+| `parq split FILE` | 按文件数或单文件记录数拆分 | `--file-count`, `--record-count`, `-n`, `--force` |
+| `parq stats FILE` | 计算列级汇总、基数与 Top N 频次 | `--columns`, `--limit`, `--top-n` |
+| `parq convert SOURCE OUTPUT` | 在 Parquet / CSV / TSV / XLSX 间流式转换 | `--columns`, `--force` |
+| `parq diff LEFT RIGHT` | 按主键对比两份数据集的行与 schema 差异 | `--key`, `--columns`, `--summary-only`, `--limit` |
+| `parq merge IN1 IN2 ... OUT` | 合并多个 schema 兼容的文件 | `--force` |
+
+> [!IMPORTANT]
+> `--output`、`--delimiter`、`--sheet`、`--encoding` 既可以放在子命令之前，也可以放在子命令上；两处同时提供时以**子命令上的值**为准。在 `convert` 中 `--output` / `-o` 依然指终端显示格式，目标文件路径是位置参数 `OUTPUT`。
+
+<details>
+<summary><strong>完整子命令与参数说明（CLI Reference）</strong></summary>
+
+### `meta` 与 `schema`
 
 ```bash
 parq meta FILE
 parq meta --fast FILE
-```
-
-显示文件级元数据，例如路径、格式、列数、文件大小、row group 数量，以及在可用时显示行数和 Parquet 特有信息。`--fast` 适合大 CSV/XLSX 的快速探测，会跳过完整行数这类代价较高的字段。
-
-### `schema`
-
-```bash
 parq schema FILE
 ```
 
-显示列名、类型和 nullable 信息。
+- `meta` 输出路径、格式、列数、文件大小、row group 数量以及可用时的行数与 Parquet 元信息。`--fast` 跳过大 CSV/XLSX 的全表行数统计。
+- `schema` 输出列名、类型与 nullable 信息。
 
-### `head` 与 `tail`
+### `head`、`tail` 与 `count`
 
 ```bash
-parq head FILE
-parq head -n 20 FILE
 parq head -n 20 --columns id,name FILE
-
-parq tail FILE
-parq tail -n 20 FILE
 parq tail -n 20 --columns id,name FILE
-```
-
-- 默认预览 `5` 行
-- `--columns` 支持逗号分隔列名
-- 文件不存在时返回友好错误并以退出码 `1` 结束
-- 只有表头的 CSV/XLSX 返回空预览，但仍保留识别到的列
-- 没有表头且完全为空的 CSV 返回友好的 `Empty CSV file` 错误
-
-### `count`
-
-```bash
 parq count FILE
 ```
 
-返回总行数。
+- 默认预览 `5` 行；`--columns` 接收逗号分隔列名。
+- 文件不存在返回可读错误与退出码 `1`；仅有表头的 CSV/XLSX 返回空预览并保留列名；完全空 CSV 返回 `Empty CSV file` 错误。
 
 ### `split`
 
 ```bash
-parq split FILE --file-count N
-parq split FILE --record-count N
-parq split FILE --record-count 100000 -n "chunks/part-%03d.parquet"
+parq split FILE --file-count 4 -n "chunks/part-%02d.parquet"
 parq split FILE --record-count 100000 -n "chunks/part-%03d.csv" --force
 ```
 
-- `--file-count` 与 `--record-count` 二选一
-- 输出格式由 `--name-format` 的后缀决定，包括 `.tsv`
-- 默认遇到已存在的目标文件会报错；`--force` / `-F` 会覆盖
-- 在 `--record-count` 模式下，CSV 单遍流式写出，进度条保持不确定状态
-- XLSX 会在写出前解析一次；`--record-count` 模式下进度条同样保持不确定状态
+- `--file-count` 与 `--record-count` 二选一；输出格式由 `--name-format` (`-n`) 后缀决定（支持 `.parquet` / `.csv` / `.tsv` / `.xlsx`）。
+- 默认拒绝覆盖已存在的目标文件，传入 `--force` / `-F` 在全部切片写完后统一替换。
 
 ### `stats`
 
 ```bash
-parq stats FILE
-parq stats FILE --columns amount,category
-parq stats FILE --limit 20
-parq stats FILE --columns category --top-n 10
+parq stats FILE --columns amount,category --limit 20 --top-n 10
 ```
 
-计算按列汇总的轻量统计：
-
-- 数值列输出 `count`、`null_count`、`min`、`max`、`mean`
-- 字符串、布尔和时间列另外输出 `cardinality` 和 `top_values`（出现次数最多的 N 个值及其计数）
-- 默认 `--top-n` 是 `5`；设为 `0` 则不输出 top values
-- 默认 `--limit 50`，避免宽表直接刷满终端
-- 不同值超过 1 万个时，基数和 top values 仍然是精确结果
-- 空值只计入 `null_count`，不会被当成空字符串
+- 数值列输出 `count`、`null_count`、`min`、`max`、`mean`（忽略 `NaN`，且 `NaN` 仍保留在非空计数内）。
+- 字符串、布尔与时间列额外输出精确的 `cardinality` 与 `top_values`（不同值超过 10,000 个仍保持精确；空值仅计入 `null_count`）。
+- 默认 `--limit 50`、`--top-n 5`（设为 `0` 关闭 top values）。
 
 ### `convert`
 
 ```bash
-parq convert SOURCE OUTPUT
-parq convert SOURCE OUTPUT --columns id,name,status
-parq convert SOURCE OUTPUT --force
+parq convert SOURCE OUTPUT --columns id,name,status --force
 ```
 
-输出格式由 `OUTPUT` 后缀决定。
-
-- 当前目标格式为 `.parquet`、`.csv`、`.tsv`、`.xlsx`
-- 能流式处理的路径会尽量流式处理
-- 转换过程显示实时进度条；CSV 因为事先不知道行数，进度条保持不确定状态
-- 默认遇到已存在的输出文件会报错；`--force` / `-F` 会覆盖
+- 目标格式由位置参数 `OUTPUT` 的后缀决定；禁止输出路径指向输入文件本身。
+- 带实时进度条；CSV 因事先未知总行数，进度条保持不确定状态。
 
 ### `diff`
 
 ```bash
 parq diff LEFT RIGHT --key id
-parq diff LEFT RIGHT --key id1,id2 --columns status,amount
-parq diff LEFT RIGHT --key id --summary-only
+parq diff LEFT RIGHT --key id1,id2 --columns status,amount --limit 20
+parq diff LEFT RIGHT --key id --summary-only --output json
 ```
 
-按主键比较两份数据，并输出行数差值、仅存在于左侧的数据、仅存在于右侧的数据、选定列上的变更行，以及仅某一侧存在的 schema 列和同名异型字段。
-
-- `--key` 必填
-- 输入可以是 Parquet、CSV、TSV 或 XLSX
-- `--delimiter`、`--encoding` 和 `--sheet` 会同时用于左右两个输入
-- XLSX 对比会完整解析选中的工作表，第 1000 行之后的值也能放宽列类型后再比较
-- 类型不同一定会报告。`str(value)` 得到的文本不算单元格修改，其它文本算。主键仍按原值匹配，`1` 和 `"1"` 对不上
-- 任一侧若出现重复 key，会直接报错
-- 空主键会进入样本。列表或结构体列不能当主键
-- 单侧超过 10 万行时，会把数据按主键散列到临时文件，而不是把全部 key 放进内存
-- `--summary-only` 保留计数和类型差异，不输出变更行样本
-- `--limit` 控制每类样本最多打印多少行，默认 `20`
+- `--key` 必填，支持单列或逗号分隔复合主键；任一侧存在重复 key 时直接报错；列表与结构体列不可作为主键。
+- 报告行数差值、仅左/仅右样本、选定列上的变更行、仅单侧 schema 列与同名异型字段（`schema_type_mismatches`）。
+- 类型差异始终报告；值被放宽为字符串且等于 `str(value)` 时不视为单元格编辑，其它文本视为变更；主键按原值精确匹配（`1` 与 `"1"` 不匹配），`NaN == NaN`。
+- `--delimiter`、`--encoding` 与 `--sheet` 同时作用于左右两个输入。
 
 ### `merge`
 
 ```bash
 parq merge INPUT1 INPUT2 OUTPUT
-parq merge chunks/*.parquet merged.parquet
 parq merge chunks/*.parquet merged.parquet --force
 ```
 
-把多个兼容输入文件合并成一个输出文件，最后一个位置参数是输出路径。
+- 最后一个位置参数为输出路径，格式由后缀决定；所有输入 schema 必须一致或可由 Arrow 安全统一。
+- 拒绝输出路径与任一输入路径相同；全局 `--delimiter`、`--encoding`、`--sheet` 作用于全部输入。
 
-- schema 必须一致，或能被 Arrow 安全统一
-- 默认遇到已存在的输出文件会报错；`--force` / `-F` 会覆盖
-- 输出格式由输出文件后缀决定，包括 `.tsv`
-- 全局 `--delimiter`、`--encoding` 和 `--sheet` 会作用于每一个输入
-- 合并过程显示实时进度条
+</details>
 
-## 输出模式
+<details>
+<summary><strong>全局选项与输出模式（Global Options & Output Modes）</strong></summary>
 
-全局选项：
+| 选项 | 简写 | 说明 | 默认值 |
+| --- | --- | --- | --- |
+| `--version` | `-v` | 打印版本号（需放在子命令前：`parq --version`） | — |
+| `--output` | `-o` | 输出模式：`rich` \| `plain` \| `json` | `rich` |
+| `--delimiter` | `-d` | CSV/TSV 单字节 ASCII 分隔符（`.tsv` 自动用制表符） | `,` |
+| `--encoding` | — | CSV/TSV 输入编码（如 `utf8`、`gbk`）；写出始终 UTF-8 | `utf8` |
+| `--sheet` | — | XLSX 工作表名称或从 0 开始的序号（纯数字一律按序号处理） | 活动工作表 |
+| `--help` | — | 显示帮助信息 | — |
 
-- `--version`, `-v`：显示版本号。放在子命令前面：`parq --version`
-- `--output`, `-o`：选择输出格式（`rich` | `plain` | `json`）
-- `--delimiter`, `-d`：CSV/TSV 输入分隔符，默认 `,`；`.tsv` 会自动使用制表符
-- `--encoding`：CSV/TSV 输入编码，默认 `utf8`。写出仍然是 UTF-8
-- `--sheet`：XLSX 工作表名称或从 0 开始的序号，默认活动工作表。纯数字会按序号处理，名叫 `1` 或 `2` 的工作表也一样
-- `--help`：显示帮助
-
-`--output`、`--delimiter`、`--sheet`、`--encoding` 可以写在子命令前面，也可以写在子命令上面；同一个选项两处都写时，子命令上的值生效。`convert` 的 `--output` / `-o` 仍然是显示格式，目标文件是位置参数 `OUTPUT`。
-
-| 模式 | 适合 |
+| 输出模式 | 适用场景 |
 | --- | --- |
-| `rich` | 人在终端里阅读 |
-| `plain` | 低开销、便于 shell 管道处理 |
-| `json` | 程序消费和集成 |
+| `rich` | 终端交互式阅读，非 UTF-8 Windows 终端自动降级标题样式 |
+| `plain` | 低开销制表符分隔文本，便于 `awk` / `cut` 等 shell 管道处理 |
+| `json` | 稳定结构化 JSON，适合程序与 CI 脚本消费 |
 
 ```bash
 parq meta data.parquet --output json
 parq --output plain stats data.csv
-parq --delimiter ";" head semicolon_data.csv
-parq --sheet "Sales" head report.xlsx
 parq diff left.parquet right.parquet --key id --summary-only --output json
 ```
 
-在 Windows 非 UTF-8 终端中，Rich 标题会自动降级为安全样式，不会因为 emoji 或特殊字符编码失败而崩溃。
+</details>
 
-## 大文件说明
+<details>
+<summary><strong>大文件执行行为与内存说明（Large File Guarantees）</strong></summary>
 
-- Parquet 的元数据和行数来自文件 footer。`head` 拿到请求的行数就停，包括这些行落在同一个大 row group 里的情况。`tail` 只读包含末尾行的 row group。
-- CSV `tail` 扫一遍文件，保留末尾的 Arrow batch，再切出最后几行。
-- CSV 的 `split --record-count` 和 `convert` 单遍流式处理，进度条保持不确定状态，因为行数要等这一遍结束才知道。
-- 对大 CSV/XLSX，`meta --fast` 是最快的元数据探查入口。
-- `parq schema` 和较短的 `head` 对 XLSX 只采样前 1000 行。`count`、`tail`、`stats`、`convert`、`split`、`merge`、`diff` 把选中的工作表解析一次，后续值放不进样本类型时放宽该列，并把这些行留在内存里复用。
-- `split --record-count` 在写出过程中进度条保持不确定状态。
-- `diff` 每侧最多在内存里索引 10 万行，超过的部分按主键散列到临时 Parquet 文件。
+- **Parquet**：元数据和总行数来自文件 footer；`head` 拿够请求行数即停（包括位于单个大 row group 内部）；`tail` 只读包含末尾行的 row group。
+- **CSV / TSV**：PyArrow 按 1 MiB 块做类型推断；`tail` 单遍扫完仅保留末尾 Arrow batch 再切片；`split --record-count` 与 `convert` 单遍流式写出，进度条保持不确定状态。
+- **XLSX**：`schema` 与短 `head` 仅采样前 1,000 行；`count`、`tail`、`stats`、`convert`、`split`、`merge`、`diff` 通过 `python-calamine` 完整解析选中工作表一次，遇到更宽的值自动扩列并复用行数据。
+- **大文件 `diff`**：
+  - 单侧超过 100,000 行时，按主键散列分区到临时 Parquet 文件，不将全量 key 驻留内存。
+  - 在超过 100,000 行、单列严格递增非空整型主键且 schema 匹配的对齐 Parquet 快照上，`diff --summary-only` 直接在 Arrow 批次层完成对比，无需物化 Python 行或落盘临时分区。
+- 如需对同一份大数据集反复执行查询、统计或对比，先用 `parq convert` 转为 Parquet 吞吐量最高。
 
-如果你会反复处理大文件，把 CSV/XLSX 先转成 Parquet 依然是吞吐量最好的路径。
+</details>
 
-## 开发
+<details>
+<summary><strong>本地开发、测试与相关文档（Development & Docs）</strong></summary>
 
 ```bash
+# 安装开发依赖（任选其一）
 uv sync --extra dev
-```
-
-或者：
-
-```bash
 pip install -e ".[dev]"
-```
 
-常用命令：
-
-```bash
+# 运行 CLI、测试与代码检查
 python -m parq --help
 pytest -m "not performance"
 pytest tests/test_performance.py -m performance -q -s
 ruff check parq tests
-ruff check --fix parq tests
 pytest --cov=parq --cov-report=html
 ```
 
-## 文档
+相关文档：
 
-- [docs/QUICKSTART.md](docs/QUICKSTART.md)：带引导的上手流程，包含测试数据生成
-- [examples/README.md](examples/README.md)：示例文件与完整示例
-- [docs/RELEASE.md](docs/RELEASE.md)：发布流程
+- [docs/QUICKSTART.md](docs/QUICKSTART.md) — 带引导的上手流程与测试数据生成
+- [examples/README.md](examples/README.md) — 示例脚本与完整演示
+- [docs/RELEASE.md](docs/RELEASE.md) — 版本发布与 PyPI 上传流程
+- [CHANGELOG.md](CHANGELOG.md) — 版本变更记录
 
-## 当前状态
+</details>
 
-已经完成：元数据与 schema 查看、head / tail 预览、行数统计、文件拆分（带进度条与 `--force`）、列统计（数值列 + 字符串基数/top values）、格式转换（带进度条）、基于主键的数据对比、兼容文件合并、TSV 自动识别与自定义分隔符、XLSX 多工作表选择。
+---
 
-后续更适合继续打磨的方向，是更深入的性能优化、更丰富的 diff 工作流，以及更完整的报告能力，而不是再从零补齐这些基础命令。
-
-## License
-
-[MIT](LICENSE)
+<div align="center">
+  <sub>Licensed under <a href="LICENSE">MIT</a> &nbsp;·&nbsp; Built by <a href="https://github.com/Tendo33">Simon Sun (@Tendo33)</a></sub>
+</div>
