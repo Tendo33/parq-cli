@@ -30,7 +30,7 @@ jobs:
           python-version: "3.12"
 
       - name: 📦 Install dependencies
-        run: uv pip install --system -e ".[dev,xlsx]"
+        run: uv pip install -e ".[dev,xlsx]" --system
 
       - name: 🧪 Run tests
         run: pytest -m "not performance"

@@ -45,22 +45,22 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: 📦 Install dependencies
-        run: uv pip install --system -e ".[dev,xlsx]"
+        run: uv pip install -e ".[dev,xlsx]" --system
 
       - name: 🧪 Run tests
         run: pytest --cov=parq --cov-report=xml -m "not performance"
 
       - name: ⚡ Run performance comparison (small vs large parquet)
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
         run: pytest tests/test_performance.py -m performance -q -s
 
       - name: 📊 Upload coverage
         uses: codecov/codecov-action@v4
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
         with:
           file: ./coverage.xml
           fail_ci_if_error: false
 
       - name: 🔍 Code quality check
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
         run: ruff check parq tests
