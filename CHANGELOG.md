@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `--all-text` reads every CSV/TSV column as text, before or after the subcommand. Leading zeros survive, and a column that turns from numbers to text late in the file can be read. The type error for such a column now suggests the flag.
+- `count` counts CSV rows whose values do not fit the inferred column type instead of failing.
+- `merge` matches columns by name, so column order may differ, and widens integers and floats (`int32` with `int64`, `int64` with `double`), decimals of different precision, and timestamp units. A value that does not fit is an error naming the file and column. Decimals do not mix with other types. Files with identical repeated column names can be merged. `merge --fill-missing` writes nulls for a column an input does not have; without it that stays an error. Merging CSV reads each file once in rich mode too.
+- CSV output writes list, struct, and map columns as JSON text; these conversions used to fail. XLSX output writes them as JSON as well, instead of Python `repr` text.
+- XLSX output keeps text that starts with `=` or `#` as text; it used to become a formula or an error value. Numbers with more than 15 digits before the decimal point and time-zone-aware timestamps are written as text, because Excel rounds the former and rejects the latter. A cell over 32,767 characters or a sheet over 1,048,575 data rows is an error instead of truncated or unreadable output.
+- `convert` and `split` write SNAPPY-compressed Parquet from CSV and XLSX input, as `merge` already did. The files used to be uncompressed.
+- The progress bar disappears once `split`, `convert`, or `merge` finishes, leaving only the result.
+- `diff` compares Arrow columns directly when the keys are integers, strings, dates, or timestamps and the compared columns have matching supported types. It holds both sides in memory: up to about 450 MB at the limits, where the previous path peaked near 150 MB. Inputs past that limit or past 128 MB in total, and all other types, keep the previous path. Counts are unchanged. For inputs over 100,000 rows that used to spill, `changed_rows` and the sampled keys on the larger side now follow file order, as smaller inputs already did.
+- Repeated column names keep their own values in `head`, `tail`, `stats`, and XLSX output. JSON rows suffix the repeats (`d`, `d_2`); the first column used to be dropped.
+- JSON output writes `null` for NaN and infinity, which are not valid JSON.
+- Rich output no longer swallows bracketed text such as `timestamp[us]` or a column named `[red]c`.
+- `split --force` refuses an output path that is its own input.
+- `stats` reports `min` and `max` for timestamps, dates, and times, and cardinality for dictionary-encoded strings.
+- Timestamps, times, and durations with sub-microsecond precision, and dates outside years 1-9999, nested ones included, are shown as text instead of failing the read or the `diff`.
+- Timestamps in a named time zone can be read on systems without a time zone database, such as Windows without `tzdata`. They are shown in UTC there.
+- A closed pipe (`parq head FILE | head -1`) no longer prints a read error. An unknown or empty `--columns` in Parquet `stats` and `convert`, a non-positive `--record-count`, and a merge with different column sets report what is wrong.
+
 ## 0.2.7
 
 - `diff --summary-only` on large aligned Parquet snapshots (over 100,000 rows, single strictly increasing non-null integer key, matching schemas) now compares batches directly in Arrow instead of materializing Python rows and spilling partitions to temporary files, while falling back to the bounded/partitioned path whenever keys or types require it.

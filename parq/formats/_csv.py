@@ -90,6 +90,11 @@ def _translate_csv_arrow_error(
     message = str(exc)
     if "CSV conversion error to string: invalid UTF8 data" in message:
         raise _encoding_error(_csv_column_detail(message, schema), encoding) from exc
+    if "CSV conversion error to" in message:
+        raise ValueError(
+            f"{message}. Column types come from the start of the file and a later value "
+            "does not fit. Pass --all-text to read every CSV column as text."
+        ) from exc
     tail = _parse_error_tail(message)
     if tail is not None and tail != "" and all(char == "\x00" for char in tail):
         raise _nul_encoding_error(encoding) from exc
@@ -126,33 +131,52 @@ def _reject_undecoded_csv_columns(schema: pa.Schema, encoding: str) -> None:
     raise _encoding_error(f"{label} {shown}", encoding)
 
 
+def _open_csv_reader(
+    file_path: Path,
+    columns: Optional[List[str]] = None,
+    delimiter: str = ",",
+    encoding: str = "utf8",
+    all_text: bool = False,
+) -> pacsv.CSVStreamingReader:
+    """Open a CSV stream, reading every column as text when ``all_text`` is set."""
+    _validate_delimiter(delimiter)
+    parse_options = pacsv.ParseOptions(delimiter=delimiter)
+    read_options = _csv_read_options(encoding)
+
+    def open_with(convert_options: pacsv.ConvertOptions) -> pacsv.CSVStreamingReader:
+        try:
+            reader = pacsv.open_csv(
+                file_path,
+                read_options=read_options,
+                parse_options=parse_options,
+                convert_options=convert_options,
+            )
+        except pa.ArrowInvalid as exc:
+            _translate_csv_arrow_error(exc, None, read_options.encoding)
+        _reject_undecoded_csv_columns(reader.schema, read_options.encoding)
+        return reader
+
+    reader = open_with(pacsv.ConvertOptions(include_columns=columns))
+    if not all_text:
+        return reader
+    # PyArrow has no "no inference" switch, so the names come from a first open.
+    text_types = {name: pa.string() for name in reader.schema.names}
+    return open_with(pacsv.ConvertOptions(include_columns=columns, column_types=text_types))
+
+
 def _iter_csv_batches(
     file_path: Path,
     columns: Optional[List[str]] = None,
     delimiter: str = ",",
     encoding: str = "utf8",
+    all_text: bool = False,
 ) -> Iterator[pa.RecordBatch]:
     """Stream CSV input as Arrow record batches."""
-    _validate_delimiter(delimiter)
-    parse_options = pacsv.ParseOptions(delimiter=delimiter)
-    read_options = _csv_read_options(encoding)
-    convert_options = None
-    if columns is not None:
-        convert_options = pacsv.ConvertOptions(include_columns=columns)
-    try:
-        reader = pacsv.open_csv(
-            file_path,
-            read_options=read_options,
-            parse_options=parse_options,
-            convert_options=convert_options,
-        )
-    except pa.ArrowInvalid as exc:
-        _translate_csv_arrow_error(exc, None, read_options.encoding)
-    _reject_undecoded_csv_columns(reader.schema, read_options.encoding)
+    reader = _open_csv_reader(file_path, columns, delimiter, encoding, all_text)
     try:
         yield from reader
     except pa.ArrowInvalid as exc:
-        _translate_csv_arrow_error(exc, reader.schema, read_options.encoding)
+        _translate_csv_arrow_error(exc, reader.schema, encoding)
 
 
 def _scan_csv_metadata(
@@ -160,23 +184,22 @@ def _scan_csv_metadata(
     include_row_count: bool = False,
     delimiter: str = ",",
     encoding: str = "utf8",
+    all_text: bool = False,
 ) -> _InputMetadata:
-    """Scan CSV schema eagerly and count rows only when required."""
-    _validate_delimiter(delimiter)
-    parse_options = pacsv.ParseOptions(delimiter=delimiter)
-    read_options = _csv_read_options(encoding)
-    try:
-        reader = pacsv.open_csv(
-            file_path, read_options=read_options, parse_options=parse_options
-        )
-    except pa.ArrowInvalid as exc:
-        _translate_csv_arrow_error(exc, None, read_options.encoding)
-    schema = reader.schema
-    _reject_undecoded_csv_columns(schema, read_options.encoding)
+    """Scan CSV schema eagerly and count rows only when required.
+
+    Rows are counted as text: a value that does not fit the inferred column
+    type is still a row.
+    """
+    schema = _open_csv_reader(
+        file_path, delimiter=delimiter, encoding=encoding, all_text=all_text
+    ).schema
     num_rows = None
     if include_row_count:
-        try:
-            num_rows = sum(len(batch) for batch in reader)
-        except pa.ArrowInvalid as exc:
-            _translate_csv_arrow_error(exc, schema, read_options.encoding)
+        num_rows = sum(
+            len(batch)
+            for batch in _iter_csv_batches(
+                file_path, delimiter=delimiter, encoding=encoding, all_text=True
+            )
+        )
     return _InputMetadata(headers=tuple(schema.names), schema=schema, num_rows=num_rows)

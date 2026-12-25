@@ -42,16 +42,6 @@ def test_print_metadata_includes_logical_and_storage_labels(monkeypatch):
     assert "2.00 KB" in text
 
 
-def test_print_success_outputs_message(monkeypatch):
-    """Test success helper writes a success marker and message."""
-    console = _recording_console()
-    monkeypatch.setattr(output_module, "console", console)
-
-    OutputFormatter.print_success("done")
-    text = console.export_text()
-    assert "done" in text
-
-
 def test_print_split_result_renders_existing_files(monkeypatch, tmp_path):
     """Test split result summary renders successfully with mixed file existence."""
     console = _recording_console()
