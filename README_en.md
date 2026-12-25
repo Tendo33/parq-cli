@@ -27,7 +27,7 @@
 ## Highlights
 
 - **Unified multi-format engine** — One CLI across `.parquet`, `.csv`, `.tsv`, and `.xlsx`. Automatic TSV tab detection, custom `--delimiter` and `--encoding` for delimited text, and `python-calamine` + `defusedxml` sheet selection by name or 0-based index.
-- **Bounded-memory streaming** — Lazy imports keep CLI startup snappy while PyArrow streams record batches. Parquet reads footer metadata and stops early inside large row groups; CSV streams in a single pass; large `diff` spills hash-partitioned temp files past 100K rows/side or compares aligned Parquet snapshots directly in Arrow.
+- **Bounded-memory streaming** — Lazy imports keep CLI startup snappy while PyArrow streams record batches. Parquet reads footer metadata and stops early inside large row groups; CSV streams in a single pass; `diff` compares Arrow columns directly and spills hash-partitioned temp files when a side exceeds the memory budget.
 - **Three stable output contracts** — Switch between `rich` (terminal tables with safe fallback on non-UTF-8 Windows consoles), `plain` (tab-separated text for shell pipelines), and `json` (structured payloads for scripts and CI).
 - **Safe writes & overwrite guards** — `convert`, `split`, and `merge` refuse overwriting existing targets or input files by default. Passing `--force` / `-F` replaces targets only after every new file finishes writing cleanly.
 
@@ -129,7 +129,7 @@ flowchart LR
 | `parq stats FILE` | Per-column summaries, exact cardinality, and top values | `--columns`, `--limit`, `--top-n` |
 | `parq convert SOURCE OUTPUT` | Stream-convert between Parquet, CSV, TSV, and XLSX | `--columns`, `--force` |
 | `parq diff LEFT RIGHT` | Compare two datasets by key and schema | `--key`, `--columns`, `--summary-only`, `--limit` |
-| `parq merge IN1 IN2 ... OUT` | Merge multiple schema-compatible files | `--force` |
+| `parq merge IN1 IN2 ... OUT` | Merge multiple schema-compatible files | `--fill-missing`, `--force` |
 
 ### Global Options & Output Modes
 
@@ -139,6 +139,7 @@ flowchart LR
 | `--output` | `-o` | Output mode: `rich` \| `plain` \| `json` | `rich` |
 | `--delimiter` | `-d` | Single-ASCII delimiter for CSV/TSV (`.tsv` defaults to tab) | `,` |
 | `--encoding` | — | Input encoding for CSV/TSV (e.g., `utf8`, `gbk`); writes stay UTF-8 | `utf8` |
+| `--all-text` | — | Read every CSV/TSV column as text; keeps leading zeros (`00123`) and columns whose type changes late in the file | off |
 | `--sheet` | — | XLSX sheet name or 0-based index (all-digit strings are indices) | active sheet |
 | `--help` | — | Show help message | — |
 
@@ -186,8 +187,9 @@ parq split FILE --record-count 100000 -n "chunks/part-%03d.csv" --force
 parq stats FILE --columns amount,category --limit 20 --top-n 10
 ```
 
+- Date, time, and timestamp columns report `min` and `max`.
 - Numeric columns report `count`, `null_count`, `min`, `max`, `mean` (ignoring `NaN` in aggregates while keeping `NaN` in non-null count).
-- String, boolean, and date columns also report exact `cardinality` and `top_values` (remains exact past 10,000 distinct values; nulls stay in `null_count`).
+- String, boolean, date, and time columns (not timestamps) also report exact `cardinality` and `top_values` (remains exact past 10,000 distinct values; nulls stay in `null_count`).
 - Defaults: `--limit 50`, `--top-n 5` (set `0` to suppress top values).
 
 ### `convert`
@@ -197,6 +199,7 @@ parq convert SOURCE OUTPUT --columns id,name,status --force
 ```
 
 - Output format follows the `OUTPUT` suffix; refuses writing to the input file path.
+- CSV, TSV, and XLSX output write list and struct columns as JSON text. XLSX output writes integers and decimals with more than 15 digits before the decimal point and time-zone-aware timestamps as text so Excel does not alter them, and text starting with `=` never becomes a formula.
 - Displays a live progress bar (indeterminate for CSV since total row count is unknown up front).
 
 ### `diff`
@@ -219,7 +222,8 @@ parq merge INPUT1 INPUT2 OUTPUT
 parq merge chunks/*.parquet merged.parquet --force
 ```
 
-- The final positional argument is the output path, whose suffix determines output format. Input schemas must match or be safely unifiable by Arrow.
+- The final positional argument is the output path, whose suffix determines output format. Columns are matched by name, so their order may differ, and numeric types widen when no value is lost (`int32` with `int64`, integers with floats); `decimal` never mixes with other types.
+- A column missing from one input is an error unless `--fill-missing` is given, which writes nulls.
 - Refuses overwriting any input file; global `--delimiter`, `--encoding`, and `--sheet` apply to every input.
 
 ### Output Mode Examples
@@ -229,6 +233,8 @@ parq meta data.parquet --output json
 parq --output plain stats data.csv
 parq diff left.parquet right.parquet --key id --summary-only --output json
 ```
+
+- JSON output writes `NaN` and infinity as `null`. In `head` / `tail`, repeated column names become `d`, `d_2`.
 
 </details>
 
@@ -241,7 +247,8 @@ parq diff left.parquet right.parquet --key id --summary-only --output json
 - **CSV / TSV**: PyArrow infers types in 1 MiB blocks. `tail` scans once and slices trailing Arrow batches; `split --record-count` and `convert` stream in a single pass with an indeterminate progress bar.
 - **XLSX**: `schema` and short `head` sample the first 1,000 rows. `count`, `tail`, `stats`, `convert`, `split`, `merge`, and `diff` parse the selected sheet once via `python-calamine`, widen columns when later rows require it, and reuse those rows.
 - **Large `diff`**:
-  - Past 100,000 rows on either side, rows are hash-partitioned into temporary Parquet files instead of holding all keys in memory.
+  - With integer, string, date, or timestamp keys (composite keys included) and matching types on the compared columns, rows are compared as Arrow columns, up to 1,000,000 rows per side and 128 MB of data for both sides together (up to about 450 MB of peak process memory).
+  - Otherwise, past 100,000 rows on either side, rows are hash-partitioned into temporary Parquet files instead of holding all keys in memory.
   - For aligned Parquet snapshots (>100,000 rows, single strictly increasing non-null integer key, matching schemas), `diff --summary-only` compares Arrow batches directly without materializing Python rows or spilling temp partitions.
 - For repeated analytical workflows on large files, converting CSV/XLSX to Parquet once with `parq convert` delivers the best throughput.
 

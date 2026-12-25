@@ -27,7 +27,7 @@
 ## 核心亮点
 
 - **统一多格式读取** — 同一套 CLI 命令覆盖 `.parquet`、`.csv`、`.tsv` 与 `.xlsx`。支持按扩展名自动识别 TSV、自定义 `--delimiter` 与 `--encoding`，以及基于 `python-calamine` + `defusedxml` 的 XLSX 工作表按名或按序号读取。
-- **有界内存流式处理** — 基于 PyArrow 分批读取，惰性导入保持启动轻快。Parquet 直接读取 footer 并支持 row group 内部提前停止；CSV 单遍流式拆分/转换；大文件 `diff` 超过单侧 10 万行自动按主键散列落盘，或在对齐的 Parquet 快照上走 Arrow 直接批对比。
+- **有界内存流式处理** — 基于 PyArrow 分批读取，惰性导入保持启动轻快。Parquet 直接读取 footer 并支持 row group 内部提前停止；CSV 单遍流式拆分/转换；`diff` 优先在 Arrow 列上直接对比，超出内存预算时按主键散列落盘。
 - **三种稳定输出契约** — 内置 `rich`（终端表格，非 UTF-8 Windows 终端自动安全降级）、`plain`（制表符分隔，适合 shell 管道）与 `json`（结构化结果，适合自动化与脚本集成）。
 - **安全写盘与覆盖保护** — `convert`、`split`、`merge` 默认拒绝覆盖既有目标文件或覆盖输入路径自身；传入 `--force` / `-F` 时仅在全部新文件写完后原子替换，出错不破坏原文件。
 
@@ -129,7 +129,7 @@ flowchart LR
 | `parq stats FILE` | 计算列级汇总、基数与 Top N 频次 | `--columns`, `--limit`, `--top-n` |
 | `parq convert SOURCE OUTPUT` | 在 Parquet / CSV / TSV / XLSX 间流式转换 | `--columns`, `--force` |
 | `parq diff LEFT RIGHT` | 按主键对比两份数据集的行与 schema 差异 | `--key`, `--columns`, `--summary-only`, `--limit` |
-| `parq merge IN1 IN2 ... OUT` | 合并多个 schema 兼容的文件 | `--force` |
+| `parq merge IN1 IN2 ... OUT` | 合并多个 schema 兼容的文件 | `--fill-missing`, `--force` |
 
 ### 全局选项与输出模式
 
@@ -139,6 +139,7 @@ flowchart LR
 | `--output` | `-o` | 输出模式：`rich` \| `plain` \| `json` | `rich` |
 | `--delimiter` | `-d` | CSV/TSV 单字节 ASCII 分隔符（`.tsv` 自动用制表符） | `,` |
 | `--encoding` | — | CSV/TSV 输入编码（如 `utf8`、`gbk`）；写出始终 UTF-8 | `utf8` |
+| `--all-text` | — | CSV/TSV 所有列按文本读取：保留 `00123` 这类前导零，也能读取后段类型变化的列 | 关闭 |
 | `--sheet` | — | XLSX 工作表名称或从 0 开始的序号（纯数字一律按序号处理） | 活动工作表 |
 | `--help` | — | 显示帮助信息 | — |
 
@@ -187,7 +188,8 @@ parq stats FILE --columns amount,category --limit 20 --top-n 10
 ```
 
 - 数值列输出 `count`、`null_count`、`min`、`max`、`mean`（忽略 `NaN`，且 `NaN` 仍保留在非空计数内）。
-- 字符串、布尔与时间列额外输出精确的 `cardinality` 与 `top_values`（不同值超过 10,000 个仍保持精确；空值仅计入 `null_count`）。
+- 日期、时间与时间戳列输出 `min`、`max`。
+- 字符串、布尔、日期与时间列（不含时间戳）额外输出精确的 `cardinality` 与 `top_values`（不同值超过 10,000 个仍保持精确；空值仅计入 `null_count`）。
 - 默认 `--limit 50`、`--top-n 5`（设为 `0` 关闭 top values）。
 
 ### `convert`
@@ -197,6 +199,7 @@ parq convert SOURCE OUTPUT --columns id,name,status --force
 ```
 
 - 目标格式由位置参数 `OUTPUT` 的后缀决定；禁止输出路径指向输入文件本身。
+- 写 CSV / TSV / XLSX 时，列表与结构体列写成 JSON 文本。写 XLSX 时，整数部分超过 15 位的整数、`decimal` 与带时区时间写成文本，避免 Excel 改动数值；`=` 开头的文本不会变成公式。
 - 带实时进度条；CSV 因事先未知总行数，进度条保持不确定状态。
 
 ### `diff`
@@ -219,7 +222,8 @@ parq merge INPUT1 INPUT2 OUTPUT
 parq merge chunks/*.parquet merged.parquet --force
 ```
 
-- 最后一个位置参数为输出路径，格式由后缀决定；所有输入 schema 必须一致或可由 Arrow 安全统一。
+- 最后一个位置参数为输出路径，格式由后缀决定；各输入按列名对齐，列顺序可以不同，数值类型在无损时自动放宽（如 `int32` 与 `int64`、整数与浮点数）；`decimal` 不与其他类型混合。
+- 某个输入缺列时默认报错；传入 `--fill-missing` 则补空值。
 - 拒绝输出路径与任一输入路径相同；全局 `--delimiter`、`--encoding`、`--sheet` 作用于全部输入。
 
 ### 输出模式示例
@@ -229,6 +233,8 @@ parq meta data.parquet --output json
 parq --output plain stats data.csv
 parq diff left.parquet right.parquet --key id --summary-only --output json
 ```
+
+- JSON 输出中 `NaN` 与无穷大写为 `null`；`head` / `tail` 遇到重名列时依次命名为 `d`、`d_2`。
 
 </details>
 
@@ -241,7 +247,8 @@ parq diff left.parquet right.parquet --key id --summary-only --output json
 - **CSV / TSV**：PyArrow 按 1 MiB 块做类型推断；`tail` 单遍扫完仅保留末尾 Arrow batch 再切片；`split --record-count` 与 `convert` 单遍流式写出，进度条保持不确定状态。
 - **XLSX**：`schema` 与短 `head` 仅采样前 1,000 行；`count`、`tail`、`stats`、`convert`、`split`、`merge`、`diff` 通过 `python-calamine` 完整解析选中工作表一次，遇到更宽的值自动扩列并复用行数据。
 - **大文件 `diff`**：
-  - 单侧超过 100,000 行时，按主键散列分区到临时 Parquet 文件，不将全量 key 驻留内存。
+  - 主键为整数、字符串、日期或时间戳（含复合主键），且两侧所选列类型一致时，直接在 Arrow 列上对比；单侧不超过 100 万行、两侧数据合计不超过 128 MB（进程峰值内存最高约 450 MB）。
+  - 不满足以上条件且单侧超过 100,000 行时，按主键散列分区到临时 Parquet 文件，不将全量 key 驻留内存。
   - 在超过 100,000 行、单列严格递增非空整型主键且 schema 匹配的对齐 Parquet 快照上，`diff --summary-only` 直接在 Arrow 批次层完成对比，无需物化 Python 行或落盘临时分区。
 - 如需对同一份大数据集反复执行查询、统计或对比，先用 `parq convert` 转为 Parquet 吞吐量最高。
 
