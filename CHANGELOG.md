@@ -16,6 +16,7 @@
 - `split --force` refuses an output path that is its own input.
 - `stats` reports `min` and `max` for timestamps, dates, and times, and cardinality for dictionary-encoded strings.
 - Timestamps, times, and durations with sub-microsecond precision, and dates outside years 1-9999, nested ones included, are shown as text instead of failing the read or the `diff`.
+- Timestamps in a named time zone can be read on systems without a time zone database, such as Windows without `tzdata`. They are shown in UTC there.
 - A closed pipe (`parq head FILE | head -1`) no longer prints a read error. An unknown or empty `--columns` in Parquet `stats` and `convert`, a non-positive `--record-count`, and a merge with different column sets report what is wrong.
 
 ## 0.2.7

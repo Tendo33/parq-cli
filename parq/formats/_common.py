@@ -8,6 +8,7 @@ import heapq
 import json
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Union
 
 import pyarrow as pa
@@ -46,20 +47,33 @@ def _to_pylist(array: Union[pa.Array, pa.ChunkedArray]) -> List[Any]:
     """Convert a column to Python values, keeping times Python cannot hold as text.
 
     Python datetimes stop at microseconds and at year 9999, so PyArrow raises
-    for a finer or later value.
+    for a finer or later value. It also raises, with an error that depends on its
+    version, for a named time zone on a system without a zone database (Windows).
     """
     try:
         return array.to_pylist()
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, LookupError):
         # Fall back per value: one value must render the same in every batch.
         return [_scalar_to_python(scalar) for scalar in array]
 
 
+@lru_cache(maxsize=None)
+def _zone_is_missing(zone: str) -> bool:
+    try:
+        pa.scalar(0, pa.timestamp("s", zone)).as_py()
+    except (ValueError, LookupError):
+        return True
+    return False
+
+
 def _scalar_to_python(scalar: pa.Scalar) -> Any:
     """Convert one value, rendering only the parts Python cannot hold as text."""
+    if pa.types.is_timestamp(scalar.type) and scalar.type.tz and _zone_is_missing(scalar.type.tz):
+        # The same instant in UTC; a fixed offset needs no zone database.
+        scalar = scalar.cast(pa.timestamp(scalar.type.unit, "+00:00"))
     try:
         return scalar.as_py()
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, LookupError):
         if isinstance(scalar, pa.StructScalar):
             return {name: _scalar_to_python(value) for name, value in scalar.items()}
         if isinstance(scalar, pa.MapScalar):

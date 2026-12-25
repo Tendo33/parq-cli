@@ -2,6 +2,9 @@
 
 import itertools
 import json
+import os
+import subprocess
+import sys
 from decimal import Decimal
 
 import pyarrow as pa
@@ -161,3 +164,35 @@ def test_merge_compares_nested_columns_across_all_inputs(tmp_path, types):
     for order in itertools.permutations(paths):
         with pytest.raises(ValueError, match="Incompatible schemas"):
             merge_files(list(order), tmp_path / "m.parquet")
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Asia/Shanghai"])
+def test_named_zones_work_without_a_zone_database(tmp_path, zone):
+    """Windows ships no zone database, so Python cannot look up even "UTC"."""
+    moments = pa.array([0, 1_500_000_000, 1], pa.timestamp("ns", zone))
+    nested = pa.array([[0], [], None], pa.list_(pa.timestamp("us", zone)))
+    path = _write(tmp_path / "z.parquet", t=moments, n=nested)
+    code = (
+        "import sys; sys.modules['tzdata'] = sys.modules['pytz'] = None;"
+        "from parq.cli import app; app()"
+    )
+
+    def run(command):
+        result = subprocess.run(
+            [sys.executable, "-c", code, command, str(path), "-o", "json"],
+            env={**os.environ, "PYTHONTZPATH": ""},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    rows = run("head")["rows"]
+    assert [row["t"][:19] for row in rows] == [
+        "1970-01-01 00:00:00",
+        "1970-01-01 00:00:01",
+        "1970-01-01 00:00:00",
+    ]
+    assert rows[0]["t"] == "1970-01-01 00:00:00+00:00"
+    assert "1970-01-01 00:00:00+00:00" in str(rows[0]["n"])
+    run("stats")
