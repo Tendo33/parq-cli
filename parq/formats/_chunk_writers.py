@@ -2,23 +2,63 @@
 Chunk writers and streaming split/write utilities for all output formats.
 """
 
+import base64
 import gc
 import os
 import tempfile
+from datetime import datetime, time
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Callable, Iterable, List, Optional
+from typing import Any, Callable, Iterable, List, Optional, Union
 
 import pyarrow as pa
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
-from parq.formats._common import _validate_delimiter
+from parq.formats._common import _dump_json, _iter_rows, _to_pylist, _validate_delimiter
 from parq.formats._xlsx import _require_openpyxl
 
 
+# Excel stores numbers with 15 significant digits.
+_XLSX_MAX_DIGITS = 15
+_XLSX_MAX_ROWS = 1_048_576
+_XLSX_MAX_TEXT = 32_767
+
+
+def _json_text(value: Any) -> str:
+    """Render a nested value as JSON text."""
+
+    def fallback(item: Any) -> str:
+        if isinstance(item, bytes):
+            return base64.b64encode(item).decode("ascii")
+        return str(item)
+
+    return _dump_json(value, default=fallback, ensure_ascii=False)
+
+
+def _nested_columns_as_json(batch: pa.RecordBatch, schema: pa.Schema) -> pa.RecordBatch:
+    """Replace nested columns, which CSV cannot hold, with JSON text columns."""
+    columns = [
+        pa.array(
+            [None if value is None else _json_text(value) for value in _to_pylist(column)],
+            pa.string(),
+        )
+        if pa.types.is_nested(column.type)
+        else column
+        for column in batch.columns
+    ]
+    return pa.RecordBatch.from_arrays(columns, schema=schema)
+
+
 def _coerce_output_value(value: Any) -> Any:
-    """Normalize nested values before writing them to text-oriented output formats."""
-    if isinstance(value, (dict, list, set, tuple)):
+    """Turn values Excel cannot store exactly into text."""
+    if isinstance(value, (dict, list, tuple)):
+        return _json_text(value)
+    # Only the integer part decides: long IDs need every digit, while a ratio
+    # with many decimals has to stay a number for Excel to add it up.
+    if isinstance(value, (int, Decimal)) and abs(value) >= 10**_XLSX_MAX_DIGITS:
+        return str(value)
+    if isinstance(value, (datetime, time)) and value.tzinfo is not None:
         return str(value)
     return value
 
@@ -88,13 +128,22 @@ class _CsvChunkWriter:
     def __init__(self, output_path: Path, schema: pa.Schema, delimiter: str = ","):
         _validate_delimiter(delimiter)
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        self._has_nested = any(pa.types.is_nested(field.type) for field in schema)
+        self._schema = pa.schema(
+            [
+                field.with_type(pa.string()) if pa.types.is_nested(field.type) else field
+                for field in schema
+            ]
+        )
         self._writer = pacsv.CSVWriter(
             output_path,
-            schema,
+            self._schema,
             write_options=pacsv.WriteOptions(delimiter=delimiter),
         )
 
     def write_batch(self, batch: pa.RecordBatch) -> None:
+        if self._has_nested:
+            batch = _nested_columns_as_json(batch, self._schema)
         self._writer.write(batch)
 
     def close(self) -> None:
@@ -113,17 +162,39 @@ class _XlsxChunkWriter:
         self._output_path.parent.mkdir(parents=True, exist_ok=True)
         self._workbook = openpyxl.Workbook(write_only=True)
         self._worksheet = self._workbook.create_sheet()
-        self._column_names = schema.names
-        self._worksheet.append(self._column_names)
+        self._cell_class = openpyxl.cell.WriteOnlyCell
+        self._rows = 1
+        self._worksheet.append([self._cell(name) for name in schema.names])
+
+    def _cell(self, value: Any) -> Any:
+        """Prepare one value, keeping text as text.
+
+        openpyxl turns ``=...`` into a formula and ``#N/A`` into an error, and
+        cuts long text short without saying so.
+        """
+        value = _coerce_output_value(value)
+        if not isinstance(value, str):
+            return value
+        if len(value) > _XLSX_MAX_TEXT:
+            raise ValueError(
+                f"XLSX cells hold at most {_XLSX_MAX_TEXT:,} characters, got {len(value):,}. "
+                "Write to Parquet or CSV instead."
+            )
+        if value[:1] not in ("=", "#"):
+            return value
+        cell = self._cell_class(self._worksheet, value=value)
+        cell.data_type = "s"
+        return cell
 
     def write_batch(self, batch: pa.RecordBatch) -> None:
-        batch_dict = batch.to_pydict()
-        for row_idx in range(len(batch)):
-            row = [
-                _coerce_output_value(batch_dict[col_name][row_idx])
-                for col_name in self._column_names
-            ]
-            self._worksheet.append(row)
+        self._rows += len(batch)
+        if self._rows > _XLSX_MAX_ROWS:
+            raise ValueError(
+                f"XLSX sheets hold at most {_XLSX_MAX_ROWS - 1:,} data rows. "
+                "Write to Parquet or CSV, or use parq split --record-count."
+            )
+        for row in _iter_rows(batch):
+            self._worksheet.append([self._cell(value) for value in row])
 
     def close(self) -> None:
         self._workbook.save(self._output_path)
@@ -137,7 +208,7 @@ def _open_chunk_writer(
     suffix = output_path.suffix.lower()
     if suffix == ".parquet":
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        return pq.ParquetWriter(output_path, schema, compression=compression)
+        return pq.ParquetWriter(output_path, schema, compression=compression or "SNAPPY")
     if suffix == ".csv":
         return _CsvChunkWriter(output_path, schema, delimiter=",")
     if suffix == ".tsv":
@@ -147,14 +218,33 @@ def _open_chunk_writer(
     raise ValueError(f"Unsupported output file format: {suffix or '<none>'}")
 
 
-def _resolve_output_files(output_pattern: str, num_files: int, force: bool = False) -> List[Path]:
-    """Validate output pattern and preflight all output file paths."""
-    try:
-        output_pattern % 0
-    except (TypeError, ValueError) as e:
-        raise ValueError(f"Invalid output pattern format: {e}") from e
+def _reject_output_matching_input(
+    output_path: Path, input_paths: Iterable[Union[str, Path]]
+) -> None:
+    """Refuse to write onto an input file (``--force`` would delete it first)."""
+    if not output_path.exists():
+        return
+    for input_path in input_paths:
+        try:
+            same = output_path.samefile(input_path)
+        except OSError:
+            continue
+        if same:
+            raise ValueError(f"Output file must not be one of the inputs: {output_path}")
 
+
+def _resolve_output_files(
+    output_pattern: str,
+    num_files: int,
+    force: bool = False,
+    input_path: Optional[Path] = None,
+) -> List[Path]:
+    """Validate output pattern and preflight all output file paths."""
+    _validate_output_pattern(output_pattern)
     output_files = [Path(output_pattern % i) for i in range(num_files)]
+    if input_path is not None:
+        for output_path in output_files:
+            _reject_output_matching_input(output_path, [input_path])
     if not force:
         for output_path in output_files:
             if output_path.exists():
@@ -170,9 +260,13 @@ def _validate_output_pattern(output_pattern: str) -> None:
         raise ValueError(f"Invalid output pattern format: {e}") from e
 
 
-def _open_validated_output_path(output_pattern: str, index: int, force: bool = False) -> Path:
+def _open_validated_output_path(
+    output_pattern: str, index: int, force: bool = False, input_path: Optional[Path] = None
+) -> Path:
     """Resolve one output path from a pattern and reject existing targets unless force."""
     output_path = Path(output_pattern % index)
+    if input_path is not None:
+        _reject_output_matching_input(output_path, [input_path])
     if output_path.exists() and not force:
         raise FileExistsError(f"Output file already exists: {output_path}")
     return output_path
@@ -259,6 +353,7 @@ def _stream_split_by_record_count(
     progress_callback: Optional[Callable[[int, int], None]] = None,
     compression: Optional[str] = None,
     force: bool = False,
+    input_path: Optional[Path] = None,
 ) -> tuple[List[Path], int]:
     """Split batches in a single pass when chunking by record count."""
     if record_count <= 0:
@@ -278,7 +373,7 @@ def _stream_split_by_record_count(
             while batch_offset < len(batch):
                 if current_writer is None:
                     output_path = _open_validated_output_path(
-                        output_pattern, current_file_idx, force=force
+                        output_pattern, current_file_idx, force=force, input_path=input_path
                     )
                     temp_path = _temporary_output_path(output_path)
                     temp_paths.append(temp_path)

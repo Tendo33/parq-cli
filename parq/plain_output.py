@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 import pyarrow as pa
 
+from parq.formats._common import _dump_json, _iter_rows, _unique_names
+
 
 def summarize_binary(value: Any) -> Any:
     """Replace raw binary payloads (also inside structs/lists) with a short summary."""
@@ -70,15 +72,8 @@ class PlainOutputFormatter:
         del title
         writer = PlainOutputFormatter._writer()
         writer.writerow(arrow_table.column_names)
-        for batch in arrow_table.to_batches():
-            batch_dict = batch.to_pydict()
-            for row_idx in range(len(batch)):
-                writer.writerow(
-                    [
-                        PlainOutputFormatter._normalize_value(batch_dict[column][row_idx])
-                        for column in arrow_table.column_names
-                    ]
-                )
+        normalize = PlainOutputFormatter._normalize_value
+        writer.writerows([normalize(value) for value in row] for row in _iter_rows(arrow_table))
 
     @staticmethod
     def print_count(count: int) -> None:
@@ -89,10 +84,6 @@ class PlainOutputFormatter:
         if file_path and file_path not in message:
             message = f"{file_path}: {message}"
         print(f"Error: {message}", file=sys.stderr)
-
-    @staticmethod
-    def print_success(message: str) -> None:
-        print(message)
 
     @staticmethod
     def print_stats(stats_rows: List[Dict[str, Any]]) -> None:
@@ -196,49 +187,40 @@ class JsonOutputFormatter:
 
     @staticmethod
     def print_metadata(metadata_dict: Dict[str, Any]) -> None:
-        print(json.dumps(metadata_dict, default=str))
+        print(_dump_json(metadata_dict, default=str))
 
     @staticmethod
     def print_schema(schema_info: List[Dict[str, Any]]) -> None:
-        print(json.dumps({"columns": schema_info}, default=str))
+        print(_dump_json({"columns": schema_info}, default=str))
 
     @staticmethod
     def print_table(arrow_table: pa.Table, title: str = "") -> None:
         del title
-        rows = []
-        for batch in arrow_table.to_batches():
-            batch_dict = batch.to_pydict()
-            for row_idx in range(len(batch)):
-                rows.append(
-                    {
-                        column: summarize_binary(batch_dict[column][row_idx])
-                        for column in arrow_table.column_names
-                    }
-                )
-        print(json.dumps({"rows": rows}, default=str))
+        names = _unique_names(arrow_table.column_names)
+        rows = [
+            {name: summarize_binary(value) for name, value in zip(names, row, strict=True)}
+            for row in _iter_rows(arrow_table)
+        ]
+        print(_dump_json({"rows": rows}, default=str))
 
     @staticmethod
     def print_count(count: int) -> None:
-        print(json.dumps({"count": count}))
+        print(_dump_json({"count": count}))
 
     @staticmethod
     def print_error(message: str, file_path: Optional[str] = None) -> None:
         payload: Dict[str, Any] = {"error": message}
         if file_path is not None:
             payload["file_path"] = file_path
-        print(json.dumps(payload), file=sys.stderr)
-
-    @staticmethod
-    def print_success(message: str) -> None:
-        print(json.dumps({"message": message}))
+        print(_dump_json(payload), file=sys.stderr)
 
     @staticmethod
     def print_stats(stats_rows: List[Dict[str, Any]]) -> None:
-        print(json.dumps({"columns": stats_rows}, default=str))
+        print(_dump_json({"columns": stats_rows}, default=str))
 
     @staticmethod
     def print_diff_result(diff_result: Dict[str, Any]) -> None:
-        print(json.dumps(diff_result, default=str))
+        print(_dump_json(diff_result, default=str))
 
     @staticmethod
     def print_convert_result(

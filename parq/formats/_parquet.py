@@ -12,6 +12,7 @@ from parq.formats._common import (
     FAST_PATH_ROWS_MULTIPLIER,
     _compute_stats_from_batches,
     _create_empty_table,
+    _resolve_split_shape,
     _select_schema,
     _validate_preview_params,
 )
@@ -32,7 +33,6 @@ class ParquetReader:
 
         self._parquet_file = pq.ParquetFile(self.file_path)
         self.last_split_total_rows: Optional[int] = None
-        self.last_write_total_rows: Optional[int] = None
 
     def close(self) -> None:
         """Release the Parquet file handle. Required before deleting the file on Windows."""
@@ -200,13 +200,13 @@ class ParquetReader:
         force: bool = False,
     ) -> List[Path]:
         """Split parquet file into multiple files."""
-        from parq.formats._common import _resolve_split_shape
-
         total_rows = self.num_rows
         chunk_sizes = _resolve_split_shape(
             total_rows, file_count=file_count, record_count=record_count
         )
-        output_files = _resolve_output_files(output_pattern, len(chunk_sizes), force=force)
+        output_files = _resolve_output_files(
+            output_pattern, len(chunk_sizes), force=force, input_path=self.file_path
+        )
         result = _split_batches_to_files(
             self._parquet_file.iter_batches(batch_size=min(10000, max(chunk_sizes))),
             self.schema,
@@ -227,24 +227,22 @@ class ParquetReader:
         progress_callback: Optional[Callable[[int, int], None]] = None,
     ) -> int:
         """Convert parquet input to one supported output file."""
-        rows_written = _write_batches_to_output(
+        _validate_preview_params(0, self.schema, columns)
+        return _write_batches_to_output(
             self._parquet_file.iter_batches(columns=columns),
             _select_schema(self.schema, columns),
             output_path,
-            compression=(
-                self._get_compression_type() if output_path.suffix.lower() == ".parquet" else None
-            ),
+            compression=self._get_compression_type(),
             force=force,
             progress_callback=progress_callback,
             total_rows=self.num_rows,
         )
-        self.last_write_total_rows = rows_written
-        return rows_written
 
     def get_stats(
         self, columns: Optional[List[str]] = None, limit: int = 50, top_n: int = 5
     ) -> List[dict]:
         """Return simple column statistics."""
+        _validate_preview_params(0, self.schema, columns)
         selected_schema = _select_schema(self.schema, columns)
         return _compute_stats_from_batches(
             self._parquet_file.iter_batches(columns=columns),

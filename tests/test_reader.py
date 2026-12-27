@@ -919,10 +919,10 @@ class TestMultiFormatReader:
         """Decimal NaN matches itself, and nulls stay ahead of numeric order."""
         from decimal import Decimal
 
-        from parq.reader import _row_key, _sorted_diff_keys
+        from parq.reader import _row_key_at, _sorted_diff_keys
 
-        quiet = _row_key({"id": Decimal("NaN")}, ["id"])
-        signaling = _row_key({"id": Decimal("sNaN")}, ["id"])
+        quiet = _row_key_at((Decimal("NaN"),), [0], ["id"])
+        signaling = _row_key_at((Decimal("sNaN"),), [0], ["id"])
         assert quiet == signaling
         ordered = _sorted_diff_keys(
             [(Decimal("10"),), quiet, (None,), (Decimal("2"),)]
@@ -1050,6 +1050,7 @@ class TestMultiFormatReader:
 
         import parq.reader as reader_mod
 
+        monkeypatch.setattr(reader_mod, "DIFF_ARROW_ROW_LIMIT", 0)
         calls = []
         original_build = reader_mod._build_diff_index
 
@@ -1129,6 +1130,7 @@ class TestMultiFormatReader:
     def test_detailed_parquet_diff_reads_source_rows_once(self, tmp_path, monkeypatch):
         import parq.reader as reader_mod
 
+        monkeypatch.setattr(reader_mod, "DIFF_ARROW_ROW_LIMIT", 0)
         left = tmp_path / "left.parquet"
         right = tmp_path / "right.parquet"
         ids = list(range(8))
@@ -1154,6 +1156,7 @@ class TestMultiFormatReader:
         """Bucketed diff should keep the same counts as the in-memory path."""
         import parq.reader as reader_mod
 
+        monkeypatch.setattr(reader_mod, "DIFF_ARROW_ROW_LIMIT", 0)
         left = tmp_path / "left.csv"
         right = tmp_path / "right.csv"
         pacsv.write_csv(
@@ -1181,6 +1184,7 @@ class TestMultiFormatReader:
         """
         import parq.reader as reader_mod
 
+        monkeypatch.setattr(reader_mod, "DIFF_ARROW_ROW_LIMIT", 0)
         left = tmp_path / "left.csv"
         right = tmp_path / "right.csv"
         pacsv.write_csv(
@@ -1201,6 +1205,7 @@ class TestMultiFormatReader:
         """Duplicate keys should still fail when diff spills into buckets."""
         import parq.reader as reader_mod
 
+        monkeypatch.setattr(reader_mod, "DIFF_ARROW_ROW_LIMIT", 0)
         monkeypatch.setattr(reader_mod, "DIFF_MEMORY_ROW_LIMIT", 2)
         left = tmp_path / "left.csv"
         right = tmp_path / "right.csv"

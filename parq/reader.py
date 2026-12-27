@@ -21,8 +21,10 @@ from typing import Any, Callable, Iterable, Iterator, List, Optional, Union
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from parq._arrow_diff import changed_mask, diff_tables, supports_key_type, supports_value_type
 from parq.formats import SUPPORTED_INPUT_FORMATS
 from parq.formats._chunk_writers import (
+    _reject_output_matching_input,
     _resolve_output_files,
     _stream_split_by_record_count,
     _split_batches_to_files,
@@ -37,6 +39,7 @@ from parq.formats._common import (
     _resolve_split_shape,
     _select_schema,
     _table_schema_info,
+    _to_pylist,
     _validate_encoding,
     _validate_preview_params,
 )
@@ -66,6 +69,10 @@ DIFF_MEMORY_ROW_LIMIT = 100_000
 # limit itself leaves most buckets a little over it and every one of them
 # partitions again. Half the limit keeps each bucket clear of the threshold.
 DIFF_PARTITION_TARGET_ROWS = DIFF_MEMORY_ROW_LIMIT // 2
+# Arrow columns are far smaller than Python rows, so an Arrow diff may hold more
+# of them. Both bounds apply; the byte budget covers the two sides together.
+DIFF_ARROW_ROW_LIMIT = 1_000_000
+DIFF_ARROW_BYTE_LIMIT = 128 * 1024 * 1024
 
 
 class MultiFormatReader:
@@ -77,6 +84,7 @@ class MultiFormatReader:
         delimiter: str = ",",
         sheet: Optional[str] = None,
         encoding: str = "utf8",
+        all_text: bool = False,
     ):
         self.file_path = Path(file_path)
         if not self.file_path.exists():
@@ -95,6 +103,7 @@ class MultiFormatReader:
 
         self._delimiter = delimiter
         self._sheet = sheet
+        self._all_text = all_text
 
         # Normalise input_format: tsv is handled like csv internally
         self.input_format = "csv" if suffix in {".csv", ".tsv"} else suffix.lstrip(".")
@@ -107,7 +116,6 @@ class MultiFormatReader:
         self._metadata_cache: Optional[_InputMetadata] = None
         self._xlsx_cached_rows: Optional[List[List[Any]]] = None
         self.last_split_total_rows: Optional[int] = None
-        self.last_write_total_rows: Optional[int] = None
 
         if suffix == ".parquet":
             self._parquet_reader = ParquetReader(file_path)
@@ -152,6 +160,7 @@ class MultiFormatReader:
                 include_row_count=include_row_count,
                 delimiter=self._delimiter,
                 encoding=self._encoding,
+                all_text=self._all_text,
             )
         return self._metadata_cache
 
@@ -187,6 +196,7 @@ class MultiFormatReader:
                 columns=columns,
                 delimiter=self._delimiter,
                 encoding=self._encoding,
+                all_text=self._all_text,
             )
             return
         if self._xlsx_cached_rows:
@@ -302,82 +312,6 @@ class MultiFormatReader:
         return pa.Table.from_batches(batches, schema=selected_schema)
 
     # ------------------------------------------------------------------
-    # Split helpers (B4 decomposition)
-    # ------------------------------------------------------------------
-
-    def _split_parquet_to_parquet(
-        self,
-        output_pattern: str,
-        file_count: Optional[int],
-        record_count: Optional[int],
-        progress_callback: Optional[Callable[[int, int], None]],
-        force: bool,
-    ) -> List[Path]:
-        """Fast path: parquet input → parquet output via ParquetReader."""
-        assert self._parquet_reader is not None
-        output_files = self._parquet_reader.split_file(
-            output_pattern=output_pattern,
-            file_count=file_count,
-            record_count=record_count,
-            progress_callback=progress_callback,
-            force=force,
-        )
-        self.last_split_total_rows = self._parquet_reader.last_split_total_rows
-        return output_files
-
-    def _split_streaming_record_count(
-        self,
-        schema: pa.Schema,
-        batches: Iterable[pa.RecordBatch],
-        output_pattern: str,
-        record_count: int,
-        progress_callback: Optional[Callable[[int, int], None]],
-        compression: Optional[str],
-        force: bool,
-    ) -> List[Path]:
-        """Single-pass streaming split by record count."""
-        output_files, total_rows = _stream_split_by_record_count(
-            batches,
-            schema,
-            output_pattern,
-            record_count,
-            progress_callback=progress_callback,
-            compression=compression,
-            force=force,
-        )
-        self.last_split_total_rows = total_rows
-        return output_files
-
-    def _split_generic_file_count(
-        self,
-        schema: pa.Schema,
-        batches: Iterable[pa.RecordBatch],
-        total_rows: int,
-        output_pattern: str,
-        file_count: Optional[int],
-        record_count: Optional[int],
-        progress_callback: Optional[Callable[[int, int], None]],
-        compression: Optional[str],
-        force: bool,
-    ) -> List[Path]:
-        """Two-pass split by file count (or record count when total is known upfront)."""
-        chunk_sizes = _resolve_split_shape(
-            total_rows, file_count=file_count, record_count=record_count
-        )
-        output_files = _resolve_output_files(output_pattern, len(chunk_sizes), force=force)
-        result = _split_batches_to_files(
-            batches,
-            schema,
-            output_files,
-            chunk_sizes,
-            total_rows,
-            progress_callback=progress_callback,
-            compression=compression,
-        )
-        self.last_split_total_rows = total_rows
-        return result
-
-    # ------------------------------------------------------------------
     # Split / convert / stats
     # ------------------------------------------------------------------
 
@@ -390,65 +324,46 @@ class MultiFormatReader:
         force: bool = False,
     ) -> List[Path]:
         """Split the input file into multiple output files."""
-        self._ensure_xlsx_types_for_full_read()
-        _validate_output_pattern(output_pattern)
-
-        sample_output = Path(output_pattern % 0)
-        output_suffix = sample_output.suffix.lower()
-
-        # Fast path: parquet → parquet
-        if self._parquet_reader is not None and output_suffix == ".parquet":
-            return self._split_parquet_to_parquet(
+        if self._parquet_reader is not None:
+            output_files = self._parquet_reader.split_file(
                 output_pattern, file_count, record_count, progress_callback, force
             )
+            self.last_split_total_rows = self._parquet_reader.last_split_total_rows
+            return output_files
 
-        # Determine schema and compression
-        if self._parquet_reader is not None:
-            schema = self._parquet_reader.schema
-            compression = (
-                self._parquet_reader._get_compression_type()
-                if output_suffix == ".parquet"
-                else None
-            )
-        else:
-            schema = self.schema
-            compression = None
+        if record_count is not None and record_count <= 0:
+            raise ValueError("record_count must be positive")
+        _validate_output_pattern(output_pattern)
+        self._ensure_xlsx_types_for_full_read()
 
-        # Single-pass streaming path when chunking by record count
         if record_count is not None and file_count is None:
-            batches: Iterable[pa.RecordBatch] = (
-                self._iter_input_batches()
-                if self._parquet_reader is None
-                else self._parquet_reader._parquet_file.iter_batches(
-                    batch_size=min(10000, record_count)
-                )
+            # The row count is not needed up front, so one pass is enough.
+            output_files, self.last_split_total_rows = _stream_split_by_record_count(
+                self._iter_input_batches(),
+                self.schema,
+                output_pattern,
+                record_count,
+                progress_callback=progress_callback,
+                force=force,
+                input_path=self.file_path,
             )
-            return self._split_streaming_record_count(
-                schema, batches, output_pattern, record_count, progress_callback, compression, force
-            )
+            return output_files
 
-        # Two-pass path: count rows first, then split
         total_rows = self.num_rows
         chunk_sizes = _resolve_split_shape(
             total_rows, file_count=file_count, record_count=record_count
         )
-        batches = (
-            self._iter_input_batches()
-            if self._parquet_reader is None
-            else self._parquet_reader._parquet_file.iter_batches(
-                batch_size=min(10000, max(chunk_sizes))
-            )
+        output_files = _resolve_output_files(
+            output_pattern, len(chunk_sizes), force=force, input_path=self.file_path
         )
-        return self._split_generic_file_count(
-            schema,
-            batches,
+        self.last_split_total_rows = total_rows
+        return _split_batches_to_files(
+            self._iter_input_batches(),
+            self.schema,
+            output_files,
+            chunk_sizes,
             total_rows,
-            output_pattern,
-            file_count,
-            record_count,
-            progress_callback,
-            compression,
-            force,
+            progress_callback=progress_callback,
         )
 
     def convert_file(
@@ -463,11 +378,9 @@ class MultiFormatReader:
         _reject_output_matching_input(output_path, [self.file_path])
         self._ensure_xlsx_types_for_full_read()
         if self._parquet_reader is not None:
-            rows_written = self._parquet_reader.convert_file(
+            return self._parquet_reader.convert_file(
                 output_path, columns=columns, force=force, progress_callback=progress_callback
             )
-            self.last_write_total_rows = rows_written
-            return rows_written
 
         # CSV row counts require their own scan. Leave the total unknown so
         # convert stays single-pass. XLSX already learned the count while
@@ -476,7 +389,7 @@ class MultiFormatReader:
             total_rows = self.num_rows
         else:
             total_rows = 0
-        rows_written = _write_batches_to_output(
+        return _write_batches_to_output(
             self._iter_input_batches(columns=columns),
             self._selected_schema(columns),
             output_path,
@@ -484,8 +397,6 @@ class MultiFormatReader:
             progress_callback=progress_callback,
             total_rows=total_rows,
         )
-        self.last_write_total_rows = rows_written
-        return rows_written
 
     def get_stats(
         self, columns: Optional[List[str]] = None, limit: int = 50, top_n: int = 5
@@ -528,8 +439,7 @@ def _iter_row_tuples(
     dictionary comprehension per row. Dict-based callers convert from this.
     """
     for batch in _reader_batch_iterator(reader, columns=columns):
-        batch_dict = batch.to_pydict()
-        column_values = [batch_dict[column] for column in columns]
+        column_values = [_to_pylist(batch.column(column)) for column in columns]
         if not column_values:
             yield from (() for _ in range(len(batch)))
             continue
@@ -644,18 +554,6 @@ def _normalize_float_key(part: float) -> Any:
     if part != part:
         return _NAN_KEY
     return 0.0 if part == 0 else part
-
-
-def _row_key(row: dict[str, Any], key_columns: List[str]) -> tuple[Any, ...]:
-    """Build a hashable key, treating NaN and signed zero as one value."""
-    parts = []
-    for column in key_columns:
-        part = _normalize_key_part(row[column])
-        if isinstance(part, (list, dict)):
-            kind = "list" if isinstance(part, list) else "struct"
-            raise ValueError(f"Key column '{column}' contains a {kind}, which cannot be a key")
-        parts.append(part)
-    return tuple(parts)
 
 
 def _row_key_at(
@@ -792,7 +690,7 @@ def _stable_bucket(key: tuple[Any, ...], num_buckets: int, salt: int) -> int:
     """Hash a key into a bucket without depending on PYTHONHASHSEED."""
     import zlib
 
-    # ``key`` already came from ``_row_key``, so its parts are normalized and
+    # ``key`` already came from ``_row_key_at``, so its parts are normalized and
     # normalizing again is pure work.
     payload = repr((salt, key)).encode("utf-8", errors="backslashreplace")
     return zlib.crc32(payload) % num_buckets
@@ -927,8 +825,7 @@ def _spill_reader_to_buckets(
         for batch in _reader_batch_iterator(reader, columns=selected_columns):
             if len(batch) == 0:
                 continue
-            batch_dict = batch.to_pydict()
-            key_values = [batch_dict[column] for column in selected_columns]
+            key_values = [_to_pylist(batch.column(column)) for column in selected_columns]
             bucket_indices: List[List[int]] = [[] for _ in range(num_buckets)]
             append = [indices.append for indices in bucket_indices]
             if len(key_positions) == 1:
@@ -1118,6 +1015,18 @@ def _diff_rows_bounded(
     depth: int = 0,
 ) -> dict:
     """Diff rows in memory, or partition when one side exceeds the row limit."""
+    if left_reader is not None and right_reader is not None:
+        arrow_diff = _diff_rows_arrow(
+            left_reader,
+            right_reader,
+            key_columns,
+            selected_columns,
+            comparable_columns,
+            limit,
+            summary_only,
+        )
+        if arrow_diff is not None:
+            return arrow_diff
     left_rows = 0 if left_reader is None else left_reader.num_rows
     right_rows = 0 if right_reader is None else right_reader.num_rows
     largest = max(left_rows, right_rows)
@@ -1202,23 +1111,73 @@ def _diff_aligned_parquet(
 
 
 def _changed_parquet_rows(left: pa.RecordBatch, right: pa.RecordBatch) -> Optional[int]:
-    """Count differences for scalar types with exact Arrow/Python equality."""
-    changes = None
-    for a, b in zip(left.columns, right.columns):
-        if a.equals(b):
-            continue
-        if not (
-            pa.types.is_integer(a.type)
-            or pa.types.is_boolean(a.type)
-            or pa.types.is_string(a.type)
-            or pa.types.is_binary(a.type)
-        ):
-            return None
-        unequal = pc.fill_null(pc.not_equal(a, b), False)
-        different_nulls = pc.xor(pc.is_null(a), pc.is_null(b))
-        mask = pc.or_(unequal, different_nulls)
-        changes = mask if changes is None else pc.or_(changes, mask)
+    """Count differing rows, or return None for types Arrow cannot compare exactly."""
+    differing = [(a, b) for a, b in zip(left.columns, right.columns, strict=True) if not a.equals(b)]
+    if not all(supports_value_type(a.type) for a, _ in differing):
+        return None
+    changes = changed_mask([a for a, _ in differing], [b for _, b in differing])
     return 0 if changes is None else pc.sum(changes).as_py()
+
+
+def _read_diff_table(
+    reader: MultiFormatReader, columns: List[str], byte_budget: int
+) -> Optional[pa.Table]:
+    """Load the compared columns, or return None once they exceed a limit."""
+    if reader._parquet_reader is not None and reader.num_rows > DIFF_ARROW_ROW_LIMIT:
+        return None
+    rows = 0
+    schema = pa.schema([reader.schema.field(column) for column in columns])
+    batches: List[pa.RecordBatch] = []
+    with closing(_reader_batch_iterator(reader, columns)) as source:
+        for batch in source:
+            byte_budget -= batch.nbytes
+            rows += len(batch)
+            if byte_budget < 0 or rows > DIFF_ARROW_ROW_LIMIT:
+                return None
+            batches.append(batch)
+    if reader._metadata_cache is not None:
+        # The whole input was just read, so num_rows needs no scan of its own.
+        reader._metadata_cache.num_rows = rows
+    return pa.Table.from_batches(batches) if batches else schema.empty_table()
+
+
+def _diff_rows_arrow(
+    left_reader: MultiFormatReader,
+    right_reader: MultiFormatReader,
+    key_columns: List[str],
+    selected_columns: List[str],
+    comparable_columns: List[str],
+    limit: int,
+    summary_only: bool,
+) -> Optional[dict]:
+    """Diff in Arrow when types allow it and both sides fit the memory budget."""
+    left_schema, right_schema = left_reader.schema, right_reader.schema
+    for column in selected_columns:
+        arrow_type = left_schema.field(column).type
+        supported = supports_key_type if column in key_columns else supports_value_type
+        if arrow_type != right_schema.field(column).type or not supported(arrow_type):
+            return None
+
+    left = _read_diff_table(left_reader, selected_columns, DIFF_ARROW_BYTE_LIMIT)
+    if left is None:
+        return None
+    right = _read_diff_table(right_reader, selected_columns, DIFF_ARROW_BYTE_LIMIT - left.nbytes)
+    if right is None:
+        return None
+    result = diff_tables(left, right, key_columns, comparable_columns, limit, summary_only)
+    if result is None:
+        return None
+    for side in ("only_left", "only_right"):
+        result[side] = [{"key": _render_key(key)} for key in _sorted_diff_keys(result[side])]
+    result["changed_rows"] = [
+        {
+            "key": _render_key(key),
+            "left": _row_dict(comparable_columns, left_values),
+            "right": _row_dict(comparable_columns, right_values),
+        }
+        for key, left_values, right_values in result["changed_rows"]
+    ]
+    return result
 
 
 def _duplicated_column_names(names: List[str]) -> set[str]:
@@ -1267,16 +1226,25 @@ def diff_files(
     delimiter: str = ",",
     sheet: Optional[str] = None,
     encoding: str = "utf8",
+    all_text: bool = False,
 ) -> dict:
     """Compute a keyed diff summary for two supported tabular files."""
     if limit < 0:
         raise ValueError(f"limit must be non-negative, got {limit}")
     with (
         MultiFormatReader(
-            str(left_path), delimiter=delimiter, sheet=sheet, encoding=encoding
+            str(left_path),
+            delimiter=delimiter,
+            sheet=sheet,
+            encoding=encoding,
+            all_text=all_text,
         ) as left_reader,
         MultiFormatReader(
-            str(right_path), delimiter=delimiter, sheet=sheet, encoding=encoding
+            str(right_path),
+            delimiter=delimiter,
+            sheet=sheet,
+            encoding=encoding,
+            all_text=all_text,
         ) as right_reader,
     ):
         # XLSX schema inspection samples the first rows. A diff needs the full
@@ -1355,19 +1323,96 @@ def diff_files(
     }
 
 
-def _reject_output_matching_input(
-    output_path: Path, input_paths: List[Union[str, Path]]
-) -> None:
-    """Refuse to write onto an input file (``--force`` would delete it first)."""
-    if not output_path.exists():
-        return
-    for input_path in input_paths:
+def _merge_schema(
+    input_paths: List[Union[str, Path]], schemas: List[pa.Schema], fill_missing: bool
+) -> pa.Schema:
+    """Return the output schema: first-seen column order and the widest types."""
+    if all(schema.equals(schemas[0]) for schema in schemas):
+        return schemas[0]
+    try:
+        _reject_lossy_promotion(schemas)
+        unified = pa.unify_schemas(schemas, promote_options="permissive")
+    except (pa.ArrowInvalid, pa.ArrowTypeError) as e:
+        message = str(e).rstrip(".")
+        if "incompatible types" in message and any(
+            Path(path).suffix.lower() in {".csv", ".tsv"} for path in input_paths
+        ):
+            message += ". Pass --all-text to read every CSV column as text"
+        raise ValueError(f"Incompatible schemas: {message}") from e
+
+    incomplete = set()
+    for path, schema in zip(input_paths, schemas, strict=True):
+        missing = [name for name in unified.names if name not in schema.names]
+        if missing and not fill_missing:
+            raise ValueError(
+                f"Incompatible schemas: {path} has no column {missing}. "
+                "Pass --fill-missing to write nulls there"
+            )
+        incomplete.update(missing)
+    for index, field in enumerate(unified):
+        if field.name in incomplete:
+            unified = unified.set(index, field.with_nullable(True))
+    return unified
+
+
+def _reject_lossy_promotion(schemas: List[pa.Schema]) -> None:
+    """Refuse promotions Arrow allows although they change the values.
+
+    Decimal to float rounds without an error, and text to binary drops the
+    fact that it was text.
+    """
+    seen_types: dict[str, pa.DataType] = {}
+    for schema in schemas:
+        for field in schema:
+            if pa.types.is_null(field.type):
+                continue
+            first = seen_types.setdefault(field.name, field.type)
+            if pa.types.is_nested(first) or pa.types.is_nested(field.type):
+                # Strict rules inside nested columns: raises on a type conflict.
+                # Keep the result, so later inputs are checked against all earlier ones.
+                merged = pa.unify_schemas([pa.schema([field.with_type(first)]), pa.schema([field])])
+                seen_types[field.name] = merged.field(0).type
+                continue
+            for is_kind in (pa.types.is_decimal, _is_bytes_type):
+                if is_kind(first) != is_kind(field.type):
+                    raise pa.ArrowTypeError(
+                        f"Field {field.name} has incompatible types: {first} vs {field.type}"
+                    )
+
+
+def _is_bytes_type(arrow_type: pa.DataType) -> bool:
+    return (
+        pa.types.is_binary(arrow_type)
+        or pa.types.is_large_binary(arrow_type)
+        or pa.types.is_fixed_size_binary(arrow_type)
+    )
+
+
+def _align_batch(batch: pa.RecordBatch, schema: pa.Schema, path: Path) -> pa.RecordBatch:
+    """Reorder, widen, and null-fill one batch to match the merged schema."""
+
+    def widen(column: pa.Array, field: pa.Field) -> pa.Array:
         try:
-            same = output_path.samefile(input_path)
-        except OSError:
-            continue
-        if same:
-            raise ValueError(f"Output file must not be one of the inputs: {output_path}")
+            return column.cast(field.type)
+        except pa.ArrowInvalid as e:
+            raise ValueError(
+                f"{path}: column {field.name!r} does not fit when widened "
+                f"from {column.type} to {field.type}: {e}"
+            ) from e
+
+    if batch.schema.names == schema.names:
+        # By position: identical inputs may repeat a column name.
+        columns = [
+            widen(column, field) for column, field in zip(batch.columns, schema, strict=True)
+        ]
+    else:
+        columns = [
+            widen(batch.column(field.name), field)
+            if field.name in batch.schema.names
+            else pa.nulls(len(batch), field.type)
+            for field in schema
+        ]
+    return pa.RecordBatch.from_arrays(columns, schema=schema)
 
 
 def merge_files(
@@ -1378,8 +1423,14 @@ def merge_files(
     delimiter: str = ",",
     sheet: Optional[str] = None,
     encoding: str = "utf8",
+    all_text: bool = False,
+    fill_missing: bool = False,
 ) -> int:
-    """Merge multiple compatible inputs into a single output file."""
+    """Merge inputs into one file, matching columns by name.
+
+    Numeric types widen when every value still fits. ``fill_missing`` writes
+    nulls for a column an input does not have; otherwise that is an error.
+    """
     if len(input_paths) == 0:
         raise ValueError("At least one input file must be provided")
 
@@ -1392,19 +1443,25 @@ def merge_files(
     try:
         for path in input_paths:
             readers.append(
-                MultiFormatReader(str(path), delimiter=delimiter, sheet=sheet, encoding=encoding)
+                MultiFormatReader(
+                    str(path),
+                    delimiter=delimiter,
+                    sheet=sheet,
+                    encoding=encoding,
+                    all_text=all_text,
+                )
             )
         for reader in readers:
             reader._ensure_xlsx_types_for_full_read()
         schemas = [reader.schema for reader in readers]
-        try:
-            unified_schema = pa.unify_schemas(schemas)
-        except (pa.ArrowInvalid, pa.ArrowTypeError) as e:
-            raise ValueError(f"Incompatible schemas: {e}") from e
+        unified_schema = _merge_schema(input_paths, schemas, fill_missing)
 
         # Compute total rows for progress reporting (0 = unknown)
         total_rows = 0
-        if progress_callback is not None:
+        if progress_callback is not None and all(
+            reader.input_format != "csv" for reader in readers
+        ):
+            # Counting CSV rows would read every file twice.
             try:
                 total_rows = sum(reader.num_rows for reader in readers)
             except Exception:
@@ -1414,18 +1471,13 @@ def merge_files(
             for reader in readers:
                 for batch in _reader_batch_iterator(reader):
                     if batch.schema != unified_schema:
-                        batch = (
-                            pa.Table.from_batches([batch], schema=batch.schema)
-                            .cast(unified_schema)
-                            .to_batches()[0]
-                        )
+                        batch = _align_batch(batch, unified_schema, reader.file_path)
                     yield batch
 
         return _write_batches_to_output(
             batches(),
             unified_schema,
             output_path,
-            compression="SNAPPY" if output_path.suffix.lower() == ".parquet" else None,
             force=force,
             progress_callback=progress_callback,
             total_rows=total_rows,

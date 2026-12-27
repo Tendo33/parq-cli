@@ -3,10 +3,12 @@ CLI application module.
 Command-line interface for parq-cli tool.
 """
 
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any, Callable, List, Optional
+from typing import Annotated, Any, Callable, Iterator, List, Optional
 
 import typer
 
@@ -27,13 +29,14 @@ class _AppState:
     delimiter: str = ","
     sheet: Optional[str] = None
     encoding: str = "utf8"
+    all_text: bool = False
 
 
 app = typer.Typer(
     name="parq",
     help="A powerful command-line tool for inspecting tabular files",
     epilog=(
-        "--output, --delimiter, --sheet, and --encoding work before a subcommand and on the "
+        "--output, --delimiter, --sheet, --encoding, and --all-text work before a subcommand and on the "
         "subcommand. When both are set, the value on the subcommand wins."
     ),
     add_completion=False,
@@ -97,6 +100,14 @@ _CommandEncoding = Annotated[
         show_default=False,
     ),
 ]
+_CommandAllText = Annotated[
+    Optional[bool],
+    typer.Option(
+        "--all-text",
+        help="Read every CSV/TSV column as text; keeps 00123 and mixed columns intact",
+        show_default=False,
+    ),
+]
 
 
 def _apply_command_options(
@@ -105,6 +116,7 @@ def _apply_command_options(
     delimiter: Optional[str],
     sheet: Optional[str],
     encoding: Optional[str],
+    all_text: Optional[bool],
 ) -> _AppState:
     """Let flags after the subcommand override the same flags placed before it."""
     state = _get_state(ctx)
@@ -116,6 +128,8 @@ def _apply_command_options(
         state.sheet = sheet
     if encoding is not None:
         state.encoding = encoding
+    if all_text is not None:
+        state.all_text = all_text
     return state
 
 
@@ -129,6 +143,7 @@ def _get_reader(file_path: str, state: Optional[_AppState] = None) -> Any:
             delimiter=state.delimiter,
             sheet=state.sheet,
             encoding=state.encoding,
+            all_text=state.all_text,
         )
     return MultiFormatReader(file_path)
 
@@ -153,7 +168,8 @@ def _run_with_error_handling(
     formatter = _get_formatter(ctx)
     try:
         operation(formatter)
-    except typer.Exit:
+    except (typer.Exit, BrokenPipeError):
+        # A closed pipe (``parq head f | head -1``) is not a read failure.
         raise
     except (FileNotFoundError, ValueError, FileExistsError) as e:
         formatter.print_error(str(e), file_path=path_text)
@@ -161,6 +177,36 @@ def _run_with_error_handling(
     except Exception as e:
         formatter.print_error(f"{generic_error_prefix}: {e}", file_path=path_text)
         raise typer.Exit(code=1) from e
+
+
+@contextmanager
+def _progress(state: _AppState, label: str) -> Iterator[Optional[Callable[[int, int], None]]]:
+    """Yield a progress callback in rich mode and None otherwise."""
+    if state.output_format != OutputFormat.RICH:
+        yield None
+        return
+    from rich.markup import escape
+    from rich.progress import (
+        BarColumn,
+        Progress,
+        SpinnerColumn,
+        TextColumn,
+        TimeRemainingColumn,
+    )
+
+    from parq.output import console
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[cyan]{task.description}"),
+        BarColumn(),
+        TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+        TimeRemainingColumn(),
+        console=console,
+        transient=True,
+    ) as progress:
+        task = progress.add_task(escape(label), total=None)
+        yield lambda current, total: progress.update(task, completed=current, total=total or None)
 
 
 @app.callback(invoke_without_command=True)
@@ -197,6 +243,10 @@ def main(
             help="Character encoding for CSV/TSV input (default: utf8)",
         ),
     ] = "utf8",
+    all_text: Annotated[
+        bool,
+        typer.Option("--all-text", help="Read every CSV/TSV column as text"),
+    ] = False,
 ) -> None:
     """A powerful command-line tool for inspecting tabular files."""
     state = ctx.ensure_object(_AppState)
@@ -204,6 +254,7 @@ def main(
     state.delimiter = delimiter
     state.sheet = sheet
     state.encoding = encoding
+    state.all_text = all_text
 
     if version:
         from parq import __version__
@@ -228,9 +279,10 @@ def meta(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Display metadata information of a tabular file."""
-    _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
+    _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
 
     def operation(formatter: Any) -> None:
         with _get_reader(str(file), _get_state(ctx)) as reader:
@@ -249,9 +301,10 @@ def schema(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Display the schema of a tabular file."""
-    _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
+    _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
 
     def operation(formatter: Any) -> None:
         with _get_reader(str(file), _get_state(ctx)) as reader:
@@ -275,9 +328,10 @@ def head(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Display the first N rows of a tabular file."""
-    _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
+    _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
 
     def operation(formatter: Any) -> None:
         with _get_reader(str(file), _get_state(ctx)) as reader:
@@ -302,9 +356,10 @@ def tail(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Display the last N rows of a tabular file."""
-    _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
+    _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
 
     def operation(formatter: Any) -> None:
         with _get_reader(str(file), _get_state(ctx)) as reader:
@@ -324,9 +379,10 @@ def count(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Display the total row count of a tabular file."""
-    _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
+    _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
 
     def operation(formatter: Any) -> None:
         with _get_reader(str(file), _get_state(ctx)) as reader:
@@ -361,89 +417,45 @@ def split(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Split a source file into multiple files."""
 
-    state = _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
-    formatter = _get_formatter(ctx)
-    try:
+    state = _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
+
+    def operation(formatter: Any) -> None:
         if file_count is None and record_count is None:
             formatter.print_error(
                 "Either --file-count or --record-count must be specified.\n"
                 "Use 'parq split --help' for usage information."
             )
             raise typer.Exit(code=1)
-
         if file_count is not None and record_count is not None:
             formatter.print_error(
                 "--file-count and --record-count are mutually exclusive.\nPlease specify only one."
             )
             raise typer.Exit(code=1)
 
-        import time
-
         start_time = time.time()
         with _get_reader(str(file), state) as reader:
-            if state.output_format == OutputFormat.RICH:
-                from rich.progress import (
-                    BarColumn,
-                    Progress,
-                    SpinnerColumn,
-                    TextColumn,
-                    TimeRemainingColumn,
-                )
-                from parq.output import console
-
-                with Progress(
-                    SpinnerColumn(),
-                    TextColumn("[bold blue]{task.description}"),
-                    BarColumn(),
-                    TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-                    TimeRemainingColumn(),
-                    console=console,
-                ) as progress:
-                    task = progress.add_task(f"[cyan]Splitting {file.name}...", total=None)
-
-                    def update_progress(current: int, total: int):
-                        if progress.tasks[task].total is None and total:
-                            progress.update(task, total=total)
-                        progress.update(task, completed=current)
-
-                    output_files = reader.split_file(
-                        output_pattern=name_format,
-                        file_count=file_count,
-                        record_count=record_count,
-                        progress_callback=update_progress,
-                        force=force,
-                    )
-            else:
+            with _progress(state, f"Splitting {file.name}...") as on_progress:
                 output_files = reader.split_file(
                     output_pattern=name_format,
                     file_count=file_count,
                     record_count=record_count,
+                    progress_callback=on_progress,
                     force=force,
                 )
-
-            elapsed_time = time.time() - start_time
-            total_rows = (
-                reader.last_split_total_rows
-                if reader.last_split_total_rows is not None
-                else reader.num_rows
-            )
             formatter.print_split_result(
                 source_file=file,
                 output_files=output_files,
-                total_rows=total_rows,
-                elapsed_time=elapsed_time,
+                total_rows=reader.last_split_total_rows,
+                elapsed_time=time.time() - start_time,
             )
-    except typer.Exit:
-        raise
-    except (FileNotFoundError, ValueError, FileExistsError) as e:
-        formatter.print_error(str(e), file_path=str(file))
-        raise typer.Exit(code=1) from e
-    except Exception as e:
-        formatter.print_error(f"Failed to split file: {e}", file_path=str(file))
-        raise typer.Exit(code=1) from e
+
+    _run_with_error_handling(
+        ctx, operation, generic_error_prefix="Failed to split file", file_path=file
+    )
 
 
 @app.command()
@@ -463,9 +475,10 @@ def stats(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Display simple per-column statistics."""
-    _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
+    _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
 
     def operation(formatter: Any) -> None:
         with _get_reader(str(file), _get_state(ctx)) as reader:
@@ -495,72 +508,30 @@ def convert(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Convert one supported input file to another supported output format.
 
     --output / -o selects rich, plain, or json. The destination file is the OUTPUT argument.
     """
 
-    state = _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
-    formatter = _get_formatter(ctx)
+    state = _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
 
-    try:
-        import time
-
+    def operation(formatter: Any) -> None:
         start_time = time.time()
         with _get_reader(str(source), state) as reader:
-            if state.output_format == OutputFormat.RICH:
-                from rich.progress import (
-                    Progress,
-                    SpinnerColumn,
-                    TextColumn,
-                    BarColumn,
-                    TimeRemainingColumn,
-                )
-                from parq.output import console
-
-                total_rows_hint = reader.num_rows if reader.input_format == "parquet" else 0
-
-                with Progress(
-                    SpinnerColumn(),
-                    TextColumn("[bold blue]{task.description}"),
-                    BarColumn(),
-                    TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-                    TimeRemainingColumn(),
-                    console=console,
-                ) as progress:
-                    task = progress.add_task(
-                        f"[cyan]Converting {source.name}...",
-                        total=total_rows_hint if total_rows_hint > 0 else None,
-                    )
-
-                    def update_progress(current: int, total: int) -> None:
-                        if progress.tasks[task].total is None and total:
-                            progress.update(task, total=total)
-                        progress.update(task, completed=current)
-
-                    total_rows = reader.convert_file(
-                        output,
-                        columns=_parse_column_list(columns),
-                        force=force,
-                        progress_callback=update_progress,
-                    )
-            else:
+            with _progress(state, f"Converting {source.name}...") as on_progress:
                 total_rows = reader.convert_file(
                     output,
                     columns=_parse_column_list(columns),
                     force=force,
+                    progress_callback=on_progress,
                 )
+        formatter.print_convert_result(source, output, total_rows, time.time() - start_time)
 
-            formatter.print_convert_result(source, output, total_rows, time.time() - start_time)
-    except typer.Exit:
-        raise
-    except (FileNotFoundError, ValueError, FileExistsError) as e:
-        formatter.print_error(str(e), file_path=str(source))
-        raise typer.Exit(code=1) from e
-    except Exception as e:
-        formatter.print_error(f"Failed to convert file: {e}", file_path=str(source))
-        raise typer.Exit(code=1) from e
+    _run_with_error_handling(
+        ctx, operation, generic_error_prefix="Failed to convert file", file_path=source
+    )
 
 
 @app.command()
@@ -586,9 +557,10 @@ def diff(
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Compare two tabular files using one or more key columns."""
-    _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
+    _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
 
     def operation(formatter: Any) -> None:
         from parq.reader import diff_files
@@ -604,6 +576,7 @@ def diff(
             delimiter=state.delimiter,
             sheet=state.sheet,
             encoding=state.encoding,
+            all_text=state.all_text,
         )
         formatter.print_diff_result(result)
 
@@ -621,81 +594,44 @@ def merge(
         bool,
         typer.Option("--force", "-F", help="Overwrite existing output file"),
     ] = False,
+    fill_missing: Annotated[
+        bool,
+        typer.Option("--fill-missing", help="Write nulls for columns an input does not have"),
+    ] = False,
     output_format: _CommandOutputFormat = None,
     delimiter: _CommandDelimiter = None,
     sheet: _CommandSheet = None,
     encoding: _CommandEncoding = None,
+    all_text: _CommandAllText = None,
 ) -> None:
     """Merge multiple compatible input files into one output file."""
 
-    _apply_command_options(ctx, output_format, delimiter, sheet, encoding)
-    formatter = _get_formatter(ctx)
-    try:
-        import time
+    state = _apply_command_options(ctx, output_format, delimiter, sheet, encoding, all_text)
+
+    def operation(formatter: Any) -> None:
         from parq.reader import merge_files
 
         if len(paths) < 2:
             formatter.print_error("Provide at least one input file followed by an output path")
             raise typer.Exit(code=1)
 
-        input_files = paths[:-1]
-        output = paths[-1]
+        *input_files, output = paths
         start_time = time.time()
-
-        state = _get_state(ctx)
-        if state.output_format == OutputFormat.RICH:
-            from rich.progress import (
-                Progress,
-                SpinnerColumn,
-                TextColumn,
-                BarColumn,
-                TimeRemainingColumn,
-            )
-            from parq.output import console
-
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[bold blue]{task.description}"),
-                BarColumn(),
-                TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-                TimeRemainingColumn(),
-                console=console,
-            ) as progress:
-                task = progress.add_task(f"[cyan]Merging {len(input_files)} file(s)...", total=None)
-
-                def update_progress(current: int, total: int) -> None:
-                    if progress.tasks[task].total is None and total:
-                        progress.update(task, total=total)
-                    progress.update(task, completed=current)
-
-                total_rows = merge_files(
-                    input_files,
-                    output,
-                    force=force,
-                    progress_callback=update_progress,
-                    delimiter=state.delimiter,
-                    sheet=state.sheet,
-                    encoding=state.encoding,
-                )
-        else:
+        with _progress(state, f"Merging {len(input_files)} file(s)...") as on_progress:
             total_rows = merge_files(
                 input_files,
                 output,
                 force=force,
+                progress_callback=on_progress,
                 delimiter=state.delimiter,
                 sheet=state.sheet,
                 encoding=state.encoding,
+                all_text=state.all_text,
+                fill_missing=fill_missing,
             )
-
         formatter.print_merge_result(input_files, output, total_rows, time.time() - start_time)
-    except typer.Exit:
-        raise
-    except (FileNotFoundError, ValueError, FileExistsError) as e:
-        formatter.print_error(str(e))
-        raise typer.Exit(code=1) from e
-    except Exception as e:
-        formatter.print_error(f"Failed to merge files: {e}")
-        raise typer.Exit(code=1) from e
+
+    _run_with_error_handling(ctx, operation, generic_error_prefix="Failed to merge files")
 
 
 if __name__ == "__main__":

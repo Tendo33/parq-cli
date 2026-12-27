@@ -14,6 +14,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from parq.formats._common import _iter_rows
 from parq.plain_output import summarize_binary as _summarize_cell
 
 console = Console()
@@ -72,18 +73,18 @@ class OutputFormatter:
         for key, value in metadata_dict.items():
             if key == "num_columns":
                 content_lines.append(
-                    f"[cyan]{key}:[/cyan] [yellow]{value}[/yellow] [dim](logical)[/dim]"
+                    f"[cyan]{key}:[/cyan] [yellow]{escape(str(value))}[/yellow] [dim](logical)[/dim]"
                 )
             elif key == "num_physical_columns":
                 content_lines.append(
-                    f"[cyan]{key}:[/cyan] [yellow]{value}[/yellow] [dim](storage)[/dim]"
+                    f"[cyan]{key}:[/cyan] [yellow]{escape(str(value))}[/yellow] [dim](storage)[/dim]"
                 )
             elif key == "file_size":
                 content_lines.append(
                     f"[cyan]{key}:[/cyan] [yellow]{OutputFormatter._format_file_size(value)}[/yellow]"
                 )
             else:
-                content_lines.append(f"[cyan]{key}:[/cyan] [yellow]{value}[/yellow]")
+                content_lines.append(f"[cyan]{key}:[/cyan] [yellow]{escape(str(value))}[/yellow]")
 
         panel = Panel(
             "\n".join(content_lines),
@@ -114,7 +115,7 @@ class OutputFormatter:
         table.add_column("Nullable", style="yellow")
 
         for col in schema_info:
-            table.add_row(col["name"], col["type"], "yes" if col["nullable"] else "no")
+            table.add_row(escape(col["name"]), escape(col["type"]), "yes" if col["nullable"] else "no")
 
         console.print(table)
 
@@ -131,17 +132,10 @@ class OutputFormatter:
         )
 
         for col_name in arrow_table.column_names:
-            table.add_column(str(col_name), style="cyan")
+            table.add_column(escape(str(col_name)), style="cyan")
 
-        for batch in arrow_table.to_batches():
-            batch_dict = batch.to_pydict()
-            for row_idx in range(len(batch)):
-                table.add_row(
-                    *[
-                        _format_cell(batch_dict[col_name][row_idx])
-                        for col_name in arrow_table.column_names
-                    ]
-                )
+        for row in _iter_rows(arrow_table):
+            table.add_row(*[_format_cell(value) for value in row])
 
         console.print(table)
 
@@ -164,11 +158,6 @@ class OutputFormatter:
         console.print(
             f"[bold red]{_safe_text(chr(0x274C) + ' Error:', 'Error:')}[/bold red] {escape(message)}"
         )
-
-    @staticmethod
-    def print_success(message: str) -> None:
-        """Print success message."""
-        console.print(f"[bold green]{_safe_text(chr(0x2705), 'OK')}[/bold green] {message}")
 
     @staticmethod
     def print_stats(stats_rows: List[Dict[str, Any]]) -> None:
@@ -199,15 +188,15 @@ class OutputFormatter:
                 top_str = ", ".join(f"{item['value']}({item['count']})" for item in top_values)
             cardinality = row.get("cardinality")
             table.add_row(
-                str(row["name"]),
-                str(row["type"]),
+                escape(str(row["name"])),
+                escape(str(row["type"])),
                 str(row["count"]),
                 str(row["null_count"]),
-                "" if row["min"] is None else str(row["min"]),
-                "" if row["max"] is None else str(row["max"]),
+                "" if row["min"] is None else escape(str(row["min"])),
+                "" if row["max"] is None else escape(str(row["max"])),
                 "" if row["mean"] is None else str(row["mean"]),
                 "" if cardinality is None else str(cardinality),
-                top_str,
+                escape(top_str),
             )
 
         console.print(table)
@@ -251,7 +240,7 @@ class OutputFormatter:
             for column in columns:
                 table.add_column(str(column), style="cyan")
             for row in rows:
-                table.add_row(*[str(row.get(column, "")) for column in columns])
+                table.add_row(*[escape(str(row.get(column, ""))) for column in columns])
             console.print(table)
 
     @staticmethod
@@ -265,8 +254,8 @@ class OutputFormatter:
         panel = Panel(
             "\n".join(
                 [
-                    f"[cyan]Source file:[/cyan] [yellow]{source_file}[/yellow]",
-                    f"[cyan]Output file:[/cyan] [yellow]{output_file}[/yellow]",
+                    f"[cyan]Source file:[/cyan] [yellow]{escape(str(source_file))}[/yellow]",
+                    f"[cyan]Output file:[/cyan] [yellow]{escape(str(output_file))}[/yellow]",
                     f"[cyan]Total rows:[/cyan] [yellow]{total_rows:,}[/yellow]",
                     f"[cyan]Time elapsed:[/cyan] [yellow]{elapsed_time:.2f}s[/yellow]",
                 ]
@@ -289,7 +278,7 @@ class OutputFormatter:
             "\n".join(
                 [
                     f"[cyan]Input files:[/cyan] [yellow]{len(input_files)}[/yellow]",
-                    f"[cyan]Output file:[/cyan] [yellow]{output_file}[/yellow]",
+                    f"[cyan]Output file:[/cyan] [yellow]{escape(str(output_file))}[/yellow]",
                     f"[cyan]Total rows:[/cyan] [yellow]{total_rows:,}[/yellow]",
                     f"[cyan]Time elapsed:[/cyan] [yellow]{elapsed_time:.2f}s[/yellow]",
                 ]
@@ -315,7 +304,7 @@ class OutputFormatter:
 
         summary_content = "\n".join(
             [
-                f"[cyan]Source file:[/cyan] [yellow]{source_file}[/yellow]",
+                f"[cyan]Source file:[/cyan] [yellow]{escape(str(source_file))}[/yellow]",
                 f"[cyan]Total rows:[/cyan] [yellow]{total_rows:,}[/yellow]",
                 f"[cyan]Output files:[/cyan] [yellow]{num_files}[/yellow]",
                 f"[cyan]Rows per file:[/cyan] [yellow]~{rows_per_file:,}[/yellow]",
@@ -345,6 +334,6 @@ class OutputFormatter:
         for idx, file_path in enumerate(output_files):
             if file_path.exists():
                 size = OutputFormatter._format_file_size(file_path.stat().st_size)
-                table.add_row(str(idx), str(file_path), size)
+                table.add_row(str(idx), escape(str(file_path)), size)
 
         console.print(table)
