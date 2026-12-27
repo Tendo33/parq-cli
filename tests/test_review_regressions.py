@@ -166,7 +166,7 @@ def test_merge_compares_nested_columns_across_all_inputs(tmp_path, types):
             merge_files(list(order), tmp_path / "m.parquet")
 
 
-@pytest.mark.parametrize("zone", ["UTC", "Asia/Shanghai"])
+@pytest.mark.parametrize("zone", ["UTC", "Asia/Shanghai", "+00:00"])
 def test_named_zones_work_without_a_zone_database(tmp_path, zone):
     """Windows ships no zone database, so Python cannot look up even "UTC"."""
     moments = pa.array([0, 1_500_000_000, 1], pa.timestamp("ns", zone))
@@ -193,6 +193,7 @@ def test_named_zones_work_without_a_zone_database(tmp_path, zone):
         "1970-01-01 00:00:01",
         "1970-01-01 00:00:00",
     ]
+    assert rows[2]["t"] == "1970-01-01 00:00:00.000000001+0000"
     assert rows[0]["t"] == "1970-01-01 00:00:00+00:00"
     assert "1970-01-01 00:00:00+00:00" in str(rows[0]["n"])
     run("stats")

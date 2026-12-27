@@ -83,7 +83,12 @@ def _scalar_to_python(scalar: pa.Scalar) -> Any:
         if pa.types.is_duration(scalar.type):
             return f"{scalar.value} {scalar.type.unit}"
         if _is_temporal_type(scalar.type):
-            return scalar.cast(pa.string()).as_py()
+            try:
+                return scalar.cast(pa.string()).as_py()
+            except pa.ArrowInvalid:
+                # Older PyArrow cannot format fixed offsets, so write UTC itself.
+                utc = scalar.cast(pa.timestamp(scalar.type.unit))
+                return f"{utc.cast(pa.string()).as_py()}+0000"
         raise
 
 
