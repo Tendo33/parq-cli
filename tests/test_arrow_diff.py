@@ -2,6 +2,7 @@
 
 import random
 from datetime import date, datetime
+from decimal import Decimal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -24,6 +25,14 @@ def _random_table(rng: random.Random, rows: int) -> pa.Table:
             "flag": pa.array([rng.choice([True, False, None]) for _ in ids], pa.bool_()),
             "at": pa.array(
                 [datetime(2024, 1, 1, rng.randrange(2)) for _ in ids], pa.timestamp("us")
+            ),
+            "price": pa.array(
+                [rng.choice([None, Decimal("0.00"), Decimal("-1.50")]) for _ in ids],
+                pa.decimal128(12, 2),
+            ),
+            "wide": pa.array(
+                [rng.choice([None, Decimal(10**59), Decimal(10**59 + 1)]) for _ in ids],
+                pa.decimal256(60, 0),
             ),
             "blank": pa.nulls(rows),
         }

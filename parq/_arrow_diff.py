@@ -32,6 +32,8 @@ def supports_value_type(arrow_type: pa.DataType) -> bool:
         or pa.types.is_boolean(arrow_type)
         or pa.types.is_float32(arrow_type)
         or pa.types.is_float64(arrow_type)
+        or pa.types.is_decimal128(arrow_type)
+        or pa.types.is_decimal256(arrow_type)
         or pa.types.is_time(arrow_type)
         or pa.types.is_binary(arrow_type)
         or pa.types.is_large_binary(arrow_type)
