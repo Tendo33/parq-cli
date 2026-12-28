@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.8
 
 - `--all-text` reads every CSV/TSV column as text, before or after the subcommand. Leading zeros survive, and a column that turns from numbers to text late in the file can be read. The type error for such a column now suggests the flag.
 - `count` counts CSV rows whose values do not fit the inferred column type instead of failing.
